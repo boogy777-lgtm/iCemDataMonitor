@@ -3,7 +3,7 @@
 Software implementation и [N+1 v1.7](../rust/docs/NPLUS1_TRACKER.ru.md) завершены.
 Release acceptance — отдельная проверка: exact-head Windows CI, реальный SDK-built
 AddIn, загрузка в iCem, hardware/operator/visual walkthrough и distribution terms.
-Текущий Rust MSI остаётся development candidate; `*-dev.exe` не переименованы.
+Сборка Rust предназначена для стенда. Имена `*-dev.exe` сохранены.
 
 ## Rust Windows release
 
@@ -15,20 +15,18 @@ AddIn, загрузка в iCem, hardware/operator/visual walkthrough и distrib
 pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
 ```
 
-Требуются Windows x64/PowerShell7.4+, Rust pin/MSVC/SDK, .NET SDK/WiX5.0.2 и
-настоящий iCem SDK либо проверенный AddIn bundle. SDK workflow выпускает bundle;
-hosted release связывает успешный run/source hashes с текущими AddIn inputs.
-Synthetic installer fixtures подтверждают mechanics, а не release payload.
-Итоговые MSI/SHA256 находятся в `dist/rust/` от корня репозитория; ZIP рядом —
-проверенный промежуточный пакет. Относительный `-OutputDirectory` также
-отсчитывается от корня; абсолютный путь сохраняется.
+Для сборки нужны Windows x64, PowerShell 7.6, MSVC, Windows SDK, закреплённый Rust,
+.NET SDK, Inno Setup 6.7.4 и настоящий iCem SDK либо проверенный AddIn.
+В Actions можно указать `addin_run_id` успешной сборки из `rust-addin-build`.
 
-Manual release выбирает `next` либо возрастающий `X.Y.Z` в пространстве
-`rust-vX.Y.Z`, отдельном от legacy `vX.Y.Z`. После install/repair/upgrade/uninstall
-checks доступны MSI и SHA256; `publish: true` создаёт draft prerelease.
-Не подменять предыдущие assets. Rust MSI имеет собственные стабильные UpgradeCode
-и component namespace, новый ProductCode и блокировку downgrade. Пользовательские
-config/data/logs сохраняются; legacy MSI blocks cutover и автоматически не удаляется.
+Параметр `next` выбирает следующий номер исправления среди `rust-vX.Y.Z`.
+Можно задать более высокую версию вручную. В `dist/rust/` формируются
+`*-windows-x64-Setup.exe` и `.exe.sha256`. ZIP используется для проверки
+состава и запуска программ. Ветка Rust выпускает один установщик Inno Setup.
+Старый MSI для .NET и отдельный OPC Runtime собираются своими процессами.
+Установка, восстановление, обновление и удаление проверяются в CI на
+изолированных тестовых пакетах. Реальный AddIn обязателен для выпуска.
+Публикация черновика через `publish` разрешена процессом только в закрытом репозитории.
 
 ## Evidence перед merge/release
 

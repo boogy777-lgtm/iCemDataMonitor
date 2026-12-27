@@ -1,61 +1,43 @@
-# Установка Windows candidate
+# Установка iCem Data Monitor для Windows x64
 
-Текущий пакет — Rust applications + оригинальный net48 AddIn.
-Полный и поддерживаемый runbook: [rust/installer/README.md](../rust/installer/README.md).
-Это development candidate с именами `*-dev.exe`; наличие MSI не закрывает
-production cutover, реальные SDK/iCem/hardware/UI/operator gates.
+Для Rust используется Inno Setup. Сборка для стенда содержит Host, Shell,
+эмулятор, отдельный процесс OPC DA и оригинальный AddIn для .NET Framework 4.8.
+Понадобятся установленный iCem и права администратора.
+[Порядок сборки и проверки пакета](../rust/installer/README.md).
 
-Требуются Windows x64, vendor iCem с .NET Framework 4.8 для AddIn,
-административные права для per-machine MSI. COM-стенд использует внешнюю пару
-драйвера com0com; LAN capture/emission требует Npcap. Rust desktop использует GPUI.
-Legacy .NET 10/WinAppSDK/WebView2 prerequisites относятся к отдельному старому MSI.
+1. Закройте iCem и приложения монитора. Сохраните копию данных станции. Если
+   установлен прежний MSI Data Monitor, удалите его через «Установленные приложения».
+   Установщик блокирует обе версии MSI и не заменяет чужую DLL.
+2. Запустите `*-windows-x64-Setup.exe`. Выберите каталог iCem, в котором лежит
+   папка `Bin`. Модуль попадёт в `Bin\Modules\Burservis.iCem.DataMonitor.dll`.
+3. Для внешних клиентов введите IPv4 сетевой карты **этой станции**. Пустое поле
+   оставляет Modbus TCP на 127.0.0.1. Установщик не меняет правила брандмауэра.
+4. При необходимости включите ярлык Shell и запуск Host при входе пользователя.
+   Запустите iCem и Shell. Shell запускает отсутствующий Host. Эмулятор запускается
+   отдельно. Параметры COM и Npcap зависят от стенда.
 
-## Сборка полного пакета
+По умолчанию программы находятся в `%ProgramFiles%\Burservis\iCem Data Monitor`.
+Путь данных сохранён в `%ProgramData%\Halliburton\iCem\DataMonitoring`.
+Host создаёт отсутствующий `config.ini` при первом запуске. Файлом `Data.dat`
+управляет AddIn. Адрес Modbus хранится отдельно в `station-network.ini` рядом с Host.
 
-Windows x64, PowerShell 7.4+, MSVC/Windows SDK, Rust pin, .NET SDK и WiX 5.0.2:
-
-```powershell
-pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
-```
-
-Без реального iCem SDK либо verified SDK-built AddIn bundle сборка завершается
-ошибкой. Порядок подготовки bundle и проверки provenance описаны в runbook.
-Артефакт: `dist/rust/iCemDataMonitor-rust-dev-0.1.0-windows-x64.msi` + SHA256.
-ZIP — промежуточный build artifact. Synthetic CI DLL не является release AddIn.
-
-## Пути и запуск
-
-| Что | Куда |
-|---|---|
-| Host/Shell, данные/конфиг/логи | `%ProgramData%\Halliburton\iCem\DataMonitoring` (`MONITORROOT`) |
-| Emulator catalogs | Отдельная role path `emulator/templates/` внутри runtime |
-| AddIn | `[ICEMDIR]\Bin\Modules\Burservis.iCem.DataMonitor.dll` |
-| AddIn provenance | runtime `addin/` |
-
-MSI не создаёт `config.ini` или `Data.dat`. Shell запускает отсутствующий Host;
-самостоятельный emulator запускается отдельно. Использовать launcher paths из
-manifest/runbook. Modbus по умолчанию :502, Web loopback :8090.
+Для тихой установки замените пример IP адресом станции.
 
 ```powershell
-msiexec /i iCemDataMonitor-rust-dev-0.1.0-windows-x64.msi /qn /l*v install.log
+.\iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe /VERYSILENT /NORESTART /ICEMDIR="C:\Program Files\Halliburton\iCem" /MODBUSIP=192.0.2.15
 ```
 
-Desktop shortcut и HKCU Host autostart опциональны, default OFF. Emulator не
-автозапускается. Повторная установка ремонтирует missing/corrupt owned files.
-Upgrade N→N+1 сохраняет paths/options; downgrade блокируется. Удаление убирает
-MSI-owned resources и сохраняет пользовательские config/data/logs.
-Restart Manager сначала просит graceful shutdown; force — явная опция конкретной
-операции. В полном UI при занятых файлах стандартный диалог Files in Use
-требует отдельно выбрать «Close the applications and attempt to restart them»
-и нажать OK; checkbox force это подтверждение не пропускает. Отмена до execute sequence не останавливает владельцев файлов;
-после закрытия Restart Manager rollback не восстанавливает состояние процессов. Reboot-required не считается успешным
-завершением release gate. Установленный legacy MSI обнаруживается и блокирует
-Rust MSI: автоматического production cutover нет.
+Для проверки подключитесь с клиентской машины к заданному адресу и порту
+`modbus_port` из INI (обычно 502). FC03 и FC04 читают общее зеркало. FC06 и FC16
+меняют его до следующего свежего скана активной зоны. Запись в MMF отсутствует.
+[Настройки остальных протоколов](../rust/docs/STATION_RECOVERY.ru.md).
 
-Отдельный legacy builder `dotnet/installer/build-msi.ps1` и workflow `release.yml`
-сохранены для reference compatibility; их GUID и runtime handoff
-не являются политикой Rust MSI. [Релиз](release.md), [конфигурация](config.md).
-
+Повторный запуск восстанавливает файлы программы и позволяет сменить адрес.
+Параметр `/MODBUSIP=127.0.0.1` возвращает локальный доступ. Обновление сохраняет
+пути, выбранные опции и адрес. Переход на младшую версию блокируется.
+Для переноса в другую папку сначала удалите приложение. Данные станции при
+удалении сохраняются. Ранее выпущенные MSI не распознают Inno Setup.
+Не устанавливайте их поверх этой версии.
 
 ## Legacy MSI: исправленный цикл установки
 

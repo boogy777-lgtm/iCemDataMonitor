@@ -1,6 +1,7 @@
 ; The same installer is exercised with a separate product identity on CI.
 #ifdef FixtureId
-  #define ProductId "Burservis.iCemDataMonitor.Rust.Test." + FixtureId
+  ; Keep the key short enough that Setup does not hash its suffix.
+  #define ProductId "iCemTest." + FixtureId
   #define StationDir "{app}\StationData"
 #else
   #define ProductId "Burservis.iCemDataMonitor.Rust"
@@ -13,6 +14,7 @@ AppId={#ProductId}
 AppName=iCem Data Monitor Rust Development
 AppVersion={#ProductVersion}
 VersionInfoVersion={#ProductVersion}.0
+VersionInfoTextVersion={#ProductVersion}.0
 AppPublisher=Burservis
 DefaultDirName={autopf}\Burservis\iCem Data Monitor
 PrivilegesRequired=admin

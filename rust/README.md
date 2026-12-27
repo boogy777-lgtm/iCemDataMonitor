@@ -41,7 +41,7 @@ pwsh -NoProfile -File tools/Verify-Scaffold.ps1 -RequireCompleteBaseline
 
 Default UI launch использует release layout с `assets/` и
 `emulator/templates/`; `cargo build` сам не раскладывает эти sidecars.
-MSI role `emulator` и `Start-Emulator.ps1` запускают `icem-emulator-engine-dev.exe`.
+Роль `emulator` в пакете и `Start-Emulator.ps1` запускают `icem-emulator-engine-dev.exe`.
 
 Toolchain pin един для workspace/CI; Edition2024, resolver3.
 Application/shared crates запрещают unsafe; единственная собственная native
@@ -49,7 +49,7 @@ Application/shared crates запрещают unsafe; единственная с
 После fetch Rust checks работают offline; browser checks используют npm lockfile.
 Linux tests не являются Windows runtime/UI acceptance.
 
-## Windows MSI
+## Установщик Inno Setup для Windows
 
 Из корня репозитория:
 
@@ -57,10 +57,10 @@ Linux tests не являются Windows runtime/UI acceptance.
 pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
 ```
 
-Дополнительно нужны .NET SDK, WiX5.0.2 и реальный iCem SDK либо verified SDK-built
-AddIn bundle. Полный пакет обязательно содержит исходный net48 AddIn; отсутствие
-DLL фатально. MSI/checksum: `dist/rust/`. ZIP — build intermediate.
-[Runbook, SDK runner и отличие synthetic installer contracts](installer/README.md).
+Нужны .NET SDK, Inno Setup 6.7.4 и настоящий iCem SDK либо проверенный
+комплект AddIn. Пакет включает оригинальный net48 AddIn. В `dist/rust/`
+появятся `*-Setup.exe` и контрольная сумма SHA-256. ZIP служит для проверки.
+[Порядок сборки](installer/README.md) и [настройка внешнего доступа](docs/STATION_RECOVERY.ru.md).
 
 Общий OPC Runtime MSI и его lifecycle tooling принадлежат `shared/opc-runtime/`,
 а не application installer Rust. Эта стадия описана в [отчёте о структуре](docs/REPOSITORY_LAYOUT_REORGANIZATION_2026-11-10.ru.md).

@@ -25,7 +25,7 @@ $Foreign = Join-Path $Modules 'unrelated.dll'
 $Config = Join-Path $App 'StationData/config.ini'
 $Network = Join-Path $App 'station-network.ini'
 $Uninstall = Join-Path $App 'unins000.exe'
-$Registration = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\Burservis.iCemDataMonitor.Rust.Test.$($Id)_is1"
+$Registration = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\iCemTest.$($Id)_is1"
 
 function New-TestInstaller([string] $Version) {
     $Archive = New-WindowsArchive -RepositoryRoot $Fixture.repo -BinaryDirectory $Fixture.bins `
@@ -37,6 +37,9 @@ function New-TestInstaller([string] $Version) {
     $Build = & (Join-Path $PSScriptRoot 'Build-WindowsInno.ps1') -Archive $Archive.archive `
         -OutputDirectory $Output -CompilerPath $Iscc -FixtureRoot $Fixture.repo -FixtureId $Id
     $Hash = (Get-FileHash -LiteralPath $Build.setup -Algorithm SHA256).Hash
+    if ([version](Get-Item -LiteralPath $Build.setup).VersionInfo.FileVersion -ne [version]"$Version.0") {
+        throw 'Incorrect Inno Setup version resource'
+    }
     if ($Build.version -cne $Version -or $Build.sha256 -ine $Hash -or
         [IO.File]::ReadAllText($Build.checksum).Trim() -ine "$Hash  $([IO.Path]::GetFileName($Build.setup))") {
         throw "Unexpected setup version or checksum for $Version"
@@ -52,6 +55,7 @@ function Invoke-Inno([string] $Exe, [string] $Label, [string[]] $Options = @(), 
     $Log = Join-Path $Logs "$Id-$Label.log"
     $Arguments = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', ('/LOG="{0}"' -f $Log)) + $Options
     # Inno's uninstaller runs a second phase from a temporary copy. Wait for the process tree.
+    Write-Host "Testing Inno $Label"
     $Process = Start-Process -FilePath $Exe -ArgumentList $Arguments -Wait -PassThru
     if (-not (Test-Path -LiteralPath $Log -PathType Leaf)) { throw "Missing Inno log $Log" }
     if ($Reject) {
@@ -126,6 +130,10 @@ try {
     Invoke-Inno $First.setup 'reject-older' -Reject 'Downgrade'
     Assert-Installed $Next
 
+    Invoke-Inno $Next.setup 'local' @('/MODBUSIP=127.0.0.1')
+    if ([IO.File]::ReadAllText($Network) -notmatch '(?m)^Address=127\.0\.0\.1\r?$') {
+        throw 'Explicit interface change was ignored'
+    }
     Invoke-Inno $Uninstall 'uninstall'
     Assert-Unchanged $Config 'operator configuration'
     Assert-Unchanged $Foreign 'other module'

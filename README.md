@@ -2,10 +2,9 @@
 
 Монитор станции iCem (Halliburton/Burservis): Rust Host и нативная GPUI Shell,
 независимый Rust emulator, сохранённый net48 AddIn внутри vendor iCem.exe.
-Согласованный программный объём и N+1 v1.7 реализованы; [трекер и evidence](rust/docs/NPLUS1_TRACKER.ru.md)
-отделяют завершение software от production cutover, аппаратной, операторской,
-визуальной и реальной SDK/MSI-приёмки. Имена исполняемых файлов пока содержат `-dev`.
-Это не свидетельство прохождения перечисленных release gates.
+Текущая версия предназначена для стенда. [Трекер N+1](rust/docs/NPLUS1_TRACKER.ru.md)
+фиксирует результаты программных проверок. Переход на Rust требует приёмки с
+реальным SDK, оборудованием и оператором. Имена EXE пока содержат `-dev`.
 
 ## Как проходят данные
 
@@ -35,7 +34,7 @@ Legacy .NET assemblies остаются reference/build compatibility surface;
 - Независимый emulator: DFB, COM FLECS, LAN ACE/Npcap, каталоги, units/overrides,
   selftest, LAN diagnostic и stdin/control pipe.
 - Необязательные MQTT, read-only OPC UA и OPC DA sidecar над общей публикацией.
-- Windows MSI candidate: Rust приложения, обязательный оригинальный net48 AddIn,
+- Inno Setup для Windows x64, приложения Rust, обязательный оригинальный net48 AddIn,
   Burservis branding, repair/upgrade/uninstall и сохранение пользовательских данных.
 
 Приёмочные ограничения и точные Windows checkpoints: [N+1](rust/docs/NPLUS1_TRACKER.ru.md),
@@ -64,13 +63,12 @@ cargo build --release --locked --offline -p icem-host-app -p icem-shell-app -p i
 Shell обеспечивает запуск отсутствующего Host; emulator запускается отдельно.
 `icem-emulator-dev.exe` — отдельный FLECS preview с обязательным `--template`,
 без COM/LAN/UI; штатное приложение — `icem-emulator-engine-dev.exe`.
-Штатный Host принимает `--ini PATH`, `--autostart`, `--port N`; CLI:
+Штатный Host принимает `--ini PATH`, `--autostart`, `--port N` и `--bind IP:PORT`.
 
-Пример после установки MSI в стандартный runtime directory (при переносе
-использовать фактический путь установки):
+Пример запуска после установки в стандартную папку
 
 ```powershell
-Set-Location "$env:ProgramData\Halliburton\iCem\DataMonitoring"
+Set-Location "$env:ProgramFiles\Burservis\iCem Data Monitor"
 .\icem-shell-dev.exe
 .\icem-emulator-engine-dev.exe
 .\icem-host-dev.exe snapshot
@@ -89,31 +87,33 @@ release builder. Опциональный `Start-Emulator.ps1` запускае�
 cargo run --release -p icem-host-app --bin icem-host-dev -- --modbus-fixture tests/fixtures/bus-v5-minimal.bin --bind 127.0.0.1:1502 --duration-ms 10000
 ```
 
-Для полного MSI дополнительно нужны .NET SDK из `dotnet/global.json`, WiX 5.0.2
-(закреплённый tool manifest) и **реальный iCem SDK либо проверенный SDK-built AddIn bundle**.
+Для сборки установщика нужны .NET SDK, Inno Setup 6.7.4 и **реальный iCem SDK либо проверенный SDK-built AddIn bundle**.
 Из корня репозитория:
 
 ```powershell
 pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
 ```
 
-Результат: `dist/rust/iCemDataMonitor-rust-dev-0.1.0-windows-x64.msi` и SHA256.
+Результат: `dist/rust/iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe` и SHA256.
 Все итоговые пакеты находятся в корневом `dist/`: Rust — `dist/rust/`,
 legacy MSI и доступные установщики runtime — `dist/legacy/`.
 Отсутствие обязательного AddIn/SDK — ошибка; synthetic CI DLL не заменяет release DLL.
-[Prerequisites, AddIn bundle, launcher paths и MSI](rust/installer/README.md).
+[Сборка Inno Setup, AddIn и запуск программ](rust/installer/README.md).
 
 ## Конфигурация и стенд
 
-Каноническая runtime-папка: `C:\ProgramData\Halliburton\iCem\DataMonitoring`.
+Данные станции хранятся в `C:\ProgramData\Halliburton\iCem\DataMonitoring`.
 Host читает `config.ini` один раз при старте; существующий повреждённый файл
-сохраняется и блокирует запуск. MSI не создаёт `config.ini` или `Data.dat`.
+сохраняется и блокирует запуск. Установщик не создаёт `config.ini` или `Data.dat`.
 Последний принадлежит AddIn. Emulator владеет собственным `emule_config.xml`;
 COM/LAN по умолчанию выключены. Npcap нужен для LAN capture/emission, com0com —
 для виртуального COM-стенда. Реальные COM-порты используют физическое соединение.
 
-По умолчанию Modbus `:502`, Web loopback `:8090`; включение удалённого Web —
-явная настройка закрытого контура. Acquisition 200 мс не заменяет
+Для внешних клиентов Modbus TCP укажите IPv4 станции в Inno Setup.
+Пустое поле оставляет 127.0.0.1. Порт по умолчанию 502. Запись по сети доступна
+в зеркало до следующего свежего скана активной зоны.
+[Настройки сети и протоколов](rust/docs/STATION_RECOVERY.ru.md).
+Web по умолчанию слушает 127.0.0.1:8090. Acquisition 200 мс не заменяет
 `modbus_tick_ms` (по умолчанию 500 мс) и не обещает end-to-end latency 200 мс.
 [Конфигурация](docs/config.md), [установка](docs/install.md), [разработка](docs/development.md).
 
@@ -122,7 +122,7 @@ COM/LAN по умолчанию выключены. Npcap нужен для LAN 
 | Путь | Назначение |
 |---|---|
 | `rust/apps/`, `rust/crates/` | Текущие Host, Shell, independent emulator, общие данные и adapters |
-| `rust/installer/`, `rust/tools/` | Windows candidate MSI, verification и release tooling |
+| `rust/installer/`, `rust/tools/` | Установщик Inno Setup, проверка и выпуск для Windows |
 | `dotnet/src/`, `dotnet/tests/`, `dotnet/installer/` | Legacy .NET reference/build compatibility и исходный MSI |
 | `shared/icem-addin/` | Единственный сохранённый net48 AddIn producer, tests и provenance tooling |
 | `shared/contracts/`, `shared/catalogs/{host,emulator}/`, `shared/assets/` | Единственные frozen common inputs; Host/emulator catalogs имеют отдельное владение |

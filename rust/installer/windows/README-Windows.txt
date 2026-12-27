@@ -1,13 +1,22 @@
 iCem Data Monitor - Rust development candidate, Windows x64
 
-This MSI contains the Rust Host, Shell, independent emulator and the original
+This Inno Setup package contains the Rust Host, Shell, independent emulator and the original
 .NET Framework 4.8 Burservis.iCem.DataMonitor AddIn DLL. It is not yet a proven
 production replacement. Keep the installed EXEs/assets/templates together.
 
-Runtime: %ProgramData%\Halliburton\iCem\DataMonitoring
+Applications: %ProgramFiles%\Burservis\iCem Data Monitor
+Station data: %ProgramData%\Halliburton\iCem\DataMonitoring
 AddIn: selected iCem folder\Bin\Modules\Burservis.iCem.DataMonitor.dll
-The Burservis wizard branding comes from the original legacy installer assets.
-The candidate does not automatically replace a registered legacy .NET MSI.
+Remove any previous Data Monitor MSI before installing this version.
+
+For external Modbus TCP clients, enter the IPv4 address of the station's
+network adapter in Setup, or pass /MODBUSIP=192.0.2.15 using the actual address.
+Setup stores this in station-network.ini beside Host. Blank selects localhost.
+The station config.ini supplies modbus_on and modbus_port (default 502).
+An explicit --bind IP:PORT overrides the installed setting. Firewall rules stay
+unchanged. Both local and LAN clients can use FC03, FC04, FC06 and FC16.
+Writes affect only the shared mirror. A fresh scan overwrites active zones.
+Inactive zones and spare registers can retain values. No write reaches MMF.
 
 Optional PowerShell 7.4+ launchers:
   .\Start-Host.ps1   (optional: -StationConfig 'C:\path\to\config.ini')
@@ -25,15 +34,9 @@ No live config, Data.dat or proprietary SDK DLL is shipped.
 
 The optional desktop shortcut targets Shell. The optional autostart entry targets
 Host --autostart, never the emulator. Host creates missing config after acquiring its existing singleton.
-Upgrade and uninstall preserve runtime-created config/data/logs; uninstall removes
-only MSI-owned files, DLL, shortcut and Run value. The candidate is visible in
-installed applications. No recursive wipe or process-name kill scripts run.
-The installer first requests normal closure of applications/services using its
-files. Select the explicit force checkbox only after saving your work in iCem;
-unresponsive file owners may then be forcibly closed. This choice applies only to
-this operation. Follow any Windows reboot request before considering setup complete.
-Rerun the same MSI and choose Repair to restore missing/corrupt files. Saved paths
-and options are recovered automatically; explicit command-line choices win.
+Close iCem and the monitor before maintenance. Rerun Setup to repair or change
+the interface. Saved paths and options are reused on upgrade. Earlier versions
+are blocked. Removal via Installed apps keeps station configuration, data and logs.
 
 Rust/.NET SDK is not needed to run Rust EXEs. The AddIn uses the .NET Framework
 runtime of the original iCem application. Npcap/COM drivers remain external.

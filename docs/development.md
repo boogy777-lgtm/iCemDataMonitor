@@ -54,7 +54,7 @@ Pop-Location
 
 Полный legacy Windows gate задаётся `.github/workflows/legacy-ci.yml`, а не успехом
 изолированного Linux-теста. Никаких SDK stubs для release AddIn.
-[MSI build и prerequisites](../rust/installer/README.md).
+[Сборка Inno Setup и зависимости](../rust/installer/README.md).
 
 ## Стенд и обслуживание
 

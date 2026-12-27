@@ -65,7 +65,10 @@ producer; Rust-reader не переписывает DLL-owned bus в новый 
 
 ## 2. Modbus TCP
 
-Listener default :502, mirror tick default 500 ms, config range 200..500 ms.
+По умолчанию Host слушает 127.0.0.1:502. Для внешних подключений укажите
+адрес станции в Inno Setup или передайте `--bind IP:PORT` в режиме станции.
+Локальные и сетевые клиенты имеют одинаковые права на операции ниже.
+Период обновления зеркала по умолчанию 500 мс, диапазон 200–500 мс.
 Адреса 0-based. MBAP multibyte поля BE; Transaction ID, Unit ID и protocol ID в
 baseline echo. `Register file` отдельно от MMF и изначально имеет config.total;
 после snapshot размер определяется N в bus header. Одновременные .NET/Rust listeners
