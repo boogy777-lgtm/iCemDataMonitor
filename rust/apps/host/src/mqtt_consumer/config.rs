@@ -5,6 +5,8 @@ use std::{io::Read, net::SocketAddr, path::Path, time::Duration};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    #[serde(default)]
+    transport: super::transport::Settings,
     broker: SocketAddr,
     client_id: String,
     topic: String,
@@ -15,6 +17,7 @@ struct Input {
 }
 #[derive(Clone)]
 pub struct Config {
+    pub(super) transport: rumqttc::Transport,
     pub(super) broker: SocketAddr,
     pub(super) client_id: String,
     pub(super) topic: String,
@@ -39,11 +42,7 @@ impl Config {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let input: Input =
             serde_json::from_slice(bytes).map_err(|e| format!("MQTT config: {e}"))?;
-        if input.broker.port() == 0
-            || input.broker.ip().is_unspecified()
-            || input.broker.ip().is_multicast()
-            || matches!(input.broker.ip(), std::net::IpAddr::V4(ip) if ip.is_broadcast())
-        {
+        if input.broker.port() == 0 || !crate::station_network::unicast(input.broker.ip()) {
             return Err("MQTT broker requires a unicast IP and nonzero port".into());
         }
         if input.client_id.is_empty()
@@ -73,6 +72,7 @@ impl Config {
             return Err("MQTT intervals must be 50..60000 ms".into());
         }
         Ok(Self {
+            transport: input.transport.build()?,
             broker: input.broker,
             client_id: input.client_id,
             topic: input.topic,

@@ -41,7 +41,7 @@ pub use autostart::AutostartEntry;
 #[allow(unsafe_code)]
 mod log_directory;
 #[cfg(windows)]
-pub use log_directory::{LogDirectory, LogFile, publish_file_no_replace};
+pub use log_directory::{LogDirectory, LogFile, publish_file_no_replace, replace_staged_file};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

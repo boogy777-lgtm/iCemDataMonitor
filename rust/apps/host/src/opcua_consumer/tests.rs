@@ -12,6 +12,7 @@ fn config() -> Config {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     Config {
         bind: listener.local_addr().unwrap(),
+        pki_dir: None,
         interval: Duration::from_millis(50),
     }
 }

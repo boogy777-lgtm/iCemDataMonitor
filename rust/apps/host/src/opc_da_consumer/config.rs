@@ -13,27 +13,38 @@ struct Input {
 }
 #[derive(Clone)]
 pub struct Config {
-    pub(super) sidecar: PathBuf,
+    // Only installed profiles resolve the packaged sibling on each explicit start.
+    explicit_path: Option<PathBuf>,
     pub(super) interval: Duration,
     pub(super) watchdog: Duration,
 }
 impl Config {
-    /// The packaged sidecar is next to the Host, not relative to the working directory.
-    pub fn installed() -> Result<Self, String> {
+    pub fn installed() -> Self {
+        Self {
+            explicit_path: None,
+            interval: Duration::from_millis(200),
+            watchdog: Duration::from_millis(1000),
+        }
+    }
+
+    pub fn is_installed(&self) -> bool {
+        self.explicit_path.is_none()
+    }
+
+    pub(super) fn path(&self) -> Result<PathBuf, String> {
+        if let Some(path) = &self.explicit_path {
+            return Ok(path.clone());
+        }
         let executable = std::env::current_exe().map_err(|e| format!("OPC DA executable: {e}"))?;
         Self::beside_executable(&executable)
     }
 
-    fn beside_executable(executable: &Path) -> Result<Self, String> {
+    fn beside_executable(executable: &Path) -> Result<PathBuf, String> {
         let directory = executable
             .parent()
             .filter(|path| !path.as_os_str().is_empty())
             .ok_or("OPC DA executable has no parent")?;
-        Ok(Self {
-            sidecar: directory.join("icem-opc-da-sidecar.exe"),
-            interval: Duration::from_millis(200),
-            watchdog: Duration::from_millis(1000),
-        })
+        Ok(directory.join("icem-opc-da-sidecar.exe"))
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
@@ -60,7 +71,7 @@ impl Config {
             );
         }
         Ok(Self {
-            sidecar: base.join(input.sidecar),
+            explicit_path: Some(base.join(input.sidecar)),
             interval: Duration::from_millis(input.update_interval_ms),
             watchdog: Duration::from_millis(input.watchdog_ms),
         })
@@ -85,9 +96,10 @@ mod tests {
 
     #[test]
     fn installed_profile_is_relative_to_host_executable() -> Result<(), String> {
-        let config = Config::beside_executable(Path::new("install/bin/host.exe"))?;
+        let config = Config::installed();
+        assert!(config.is_installed());
         assert_eq!(
-            config.sidecar,
+            Config::beside_executable(Path::new("install/bin/host.exe"))?,
             Path::new("install/bin/icem-opc-da-sidecar.exe")
         );
         assert_eq!(config.interval, Duration::from_millis(200));

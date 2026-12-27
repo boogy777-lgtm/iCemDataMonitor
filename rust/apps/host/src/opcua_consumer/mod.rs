@@ -5,7 +5,6 @@ use crate::consumers::{Lifecycle, Status};
 pub use config::Config;
 use icem_core::publication::SnapshotReader;
 use opcua::server::{
-    ServerBuilder,
     diagnostics::NamespaceMetadata,
     node_manager::memory::{SimpleNodeManager, simple_node_manager},
 };
@@ -41,10 +40,8 @@ pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
         let result = (|| {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
             runtime.block_on(async move {
-                let mut builder = ServerBuilder::new_anonymous("iCem read-only Bus")
-                    .application_uri("urn:icem:host:opcua")
+                let mut builder = config.builder()?
                     .host(if config.bind.is_ipv6() { format!("[{}]", config.bind.ip()) } else { config.bind.ip().to_string() }).port(config.bind.port())
-                    .create_sample_keypair(false)
                     .with_node_manager(simple_node_manager(NamespaceMetadata { namespace_uri: NAMESPACE.into(), ..Default::default() }, "icem-bus"));
                 let limits = builder.limits_mut();
                 limits.max_sessions = 4;
@@ -76,6 +73,7 @@ pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
                 subs.max_lifetime_count = 300;
                 builder.config_mut().tcp_config.hello_timeout = 2;
                 let (server, handle) = builder.build()?;
+                config.verify_identity(handle.info())?;
                 let manager = handle.node_managers().get_of_type::<SimpleNodeManager>().ok_or("OPC UA manager missing")?;
                 let ns = handle.get_namespace_index(NAMESPACE).ok_or("OPC UA namespace missing")?;
                 let mut model = model::Model::new(manager, ns)?;

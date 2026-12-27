@@ -1,6 +1,9 @@
 //! Host-only lifecycle registry. No protocol dispatch or source access.
 use std::{
-    collections::BTreeMap,
+    collections::{
+        BTreeMap,
+        btree_map::{Entry, VacantEntry},
+    },
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -20,14 +23,25 @@ pub trait Lifecycle {
     fn stop(&mut self, deadline: Instant) -> Result<(), String>;
 }
 /// Fixed maximum; rejected entries are returned to the caller, never silently lost.
+#[derive(Default)]
 pub struct Registry {
     entries: BTreeMap<ConsumerId, Box<dyn Lifecycle>>,
 }
 pub const MAX_CONSUMERS: usize = 16;
 impl Registry {
     pub fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
+        Self::default()
+    }
+    fn vacant(
+        &mut self,
+        id: ConsumerId,
+    ) -> Option<VacantEntry<'_, ConsumerId, Box<dyn Lifecycle>>> {
+        if self.entries.len() >= MAX_CONSUMERS {
+            return None;
+        }
+        match self.entries.entry(id) {
+            Entry::Vacant(slot) => Some(slot),
+            Entry::Occupied(_) => None,
         }
     }
     pub fn register(
@@ -35,10 +49,34 @@ impl Registry {
         id: ConsumerId,
         handle: Box<dyn Lifecycle>,
     ) -> Result<(), Box<dyn Lifecycle>> {
-        if self.entries.len() == MAX_CONSUMERS || self.entries.contains_key(&id) {
+        let Some(slot) = self.vacant(id) else {
             return Err(handle);
+        };
+        slot.insert(handle);
+        Ok(())
+    }
+    /// Reserve capacity before creating an OS resource. A failed initialization
+    /// still leaves an owner until stop confirms that the resource was released.
+    pub fn start_owned<T: Lifecycle + 'static>(
+        &mut self,
+        id: ConsumerId,
+        create: impl FnOnce() -> Result<T, String>,
+        initialize: impl FnOnce(&mut T) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let slot = self
+            .vacant(id)
+            .ok_or("Consumer registry duplicate or full")?;
+        let mut owner = Box::new(create()?);
+        let result = initialize(&mut owner);
+        slot.insert(owner);
+        if let Err(error) = result {
+            return match self.stop_one(id, Instant::now() + Duration::from_secs(1)) {
+                Ok(()) => Err(error),
+                Err(stop) => Err(format!(
+                    "{error}. Stop failed: {stop}. Stop before retrying."
+                )),
+            };
         }
-        self.entries.insert(id, handle);
         Ok(())
     }
     pub fn status(&self, id: ConsumerId) -> Option<Status> {
@@ -205,6 +243,31 @@ mod tests {
         assert_eq!(registry.status(ConsumerId("a")), None);
         assert_eq!(registry.status(ConsumerId("b")), Some(Status::Running));
         assert_eq!(a.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(b.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let failed = ConsumerId("partial");
+        let mut launches = 0;
+        let mut create = || {
+            launches += 1;
+            Ok(Owner {
+                calls: a.clone(),
+                fail: true,
+            })
+        };
+        let result = registry.start_owned(failed, &mut create, |_| Err("bad handshake".into()));
+        assert!(
+            matches!(result, Err(error) if error.contains("bad handshake") && error.contains("deadline"))
+        );
+        assert!(registry.status(failed).is_some());
+        assert!(
+            registry
+                .start_owned(failed, &mut create, |_| Ok(()))
+                .is_err()
+        );
+        assert_eq!(launches, 1);
+        registry.stop_one(failed, Instant::now())?;
+        assert!(registry.status(failed).is_none());
+        assert_eq!(a.load(std::sync::atomic::Ordering::SeqCst), 4);
         assert_eq!(b.load(std::sync::atomic::Ordering::SeqCst), 0);
         Ok(())
     }
@@ -405,6 +468,17 @@ mod tests {
             switches.push((ConsumerId(id), running, cancelled));
         }
         let (_, extra) = ServerHandle::new(None::<Slow>);
+        let mut created = false;
+        let startup = registry.start_owned(
+            ConsumerId("overflow"),
+            || {
+                created = true;
+                Ok(ServerHandle::new(None::<Slow>).1)
+            },
+            |_| Ok(()),
+        );
+        assert!(startup.is_err());
+        assert!(!created);
         assert!(
             registry
                 .register(ConsumerId("overflow"), Box::new(extra))

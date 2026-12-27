@@ -1,6 +1,7 @@
 //! Independent latest-state MQTT owner. No MMF handles, commands or adapter coupling.
 mod config;
 mod payload;
+mod transport;
 use crate::consumers::{Lifecycle, Status};
 pub use config::Config;
 use icem_core::publication::{PublishedSnapshot, SnapshotReader};
@@ -117,6 +118,7 @@ fn connection(config: &Config) -> (AsyncClient, rumqttc::EventLoop) {
         config.broker.port(),
     );
     options
+        .set_transport(config.transport.clone())
         .set_clean_session(true)
         .set_keep_alive(Duration::from_secs(5))
         .set_inflight(1)

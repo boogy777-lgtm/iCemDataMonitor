@@ -53,12 +53,15 @@ mod tests {
         let (_, reader) = icem_core::publication::latest_snapshot();
         let mut optional = OptionalConsumers::new(None, None, Some(config), reader);
         let mut registry = Registry::new();
-        optional.start_configured(&mut registry, false)?;
+        assert_eq!(
+            optional.start_configured(&mut registry, |p| p != Protocol::OpcDa)?,
+            None
+        );
         let state = optional.state(&registry, Protocol::OpcDa);
         assert!(state.configured && !state.enabled && state.error.is_none());
         // The named test executable is absent: an enabled plan must try the real
         // start path and report its failure, not silently claim it started.
-        assert!(optional.start_configured(&mut registry, true).is_err());
+        assert!(optional.start_configured(&mut registry, |_| true).is_err());
         let state = optional.state(&registry, Protocol::OpcDa);
         assert!(state.configured && !state.running && state.error.is_some());
         Ok(())
@@ -129,6 +132,12 @@ mod tests {
         let (_, reader) = icem_core::publication::latest_snapshot();
         let mut optional = OptionalConsumers::new(None, Some(config), None, reader);
         let mut registry = Registry::new();
+        assert_eq!(
+            optional.start_configured(&mut registry, |p| p != Protocol::OpcUa)?,
+            None
+        );
+        let deferred = optional.state(&registry, Protocol::OpcUa);
+        assert!(deferred.configured && !deferred.enabled && deferred.error.is_none());
         assert!(
             optional
                 .set_enabled(&mut registry, Protocol::OpcDa, true)
@@ -175,6 +184,10 @@ mod tests {
         std::fs::write(&path, br#"{"broker":"127.0.0.1:1883","client_id":"test","topic":"x","qos":0,"retain":false,"publish_interval_ms":50,"reconnect_delay_ms":50}"#)?;
         optional.mqtt = Some(mqtt_consumer::Config::load(&path)?);
         std::fs::remove_file(path)?;
+        assert_eq!(
+            optional.start_configured(&mut registry, |p| p != Protocol::Mqtt)?,
+            None
+        );
         let reply = optional.request(&mut registry, Command::Get);
         assert!(reply.mqtt.configured && !reply.mqtt.enabled && !reply.mqtt.running);
         assert!(
@@ -255,14 +268,26 @@ impl OptionalConsumers {
     pub fn start_configured(
         &mut self,
         registry: &mut Registry,
-        opc_da_enabled: bool,
-    ) -> Result<(), String> {
+        allowed: impl Fn(Protocol) -> bool,
+    ) -> Result<Option<String>, String> {
+        let mut warning = None;
         for protocol in [Protocol::OpcDa, Protocol::OpcUa, Protocol::Mqtt] {
-            if self.configured(protocol) && (protocol != Protocol::OpcDa || opc_da_enabled) {
-                self.set_enabled(registry, protocol, true)?;
+            if !self.configured(protocol) || !allowed(protocol) {
+                continue;
+            }
+            if let Err(error) = self.set_enabled(registry, protocol, true) {
+                if protocol != Protocol::OpcDa
+                    || !self
+                        .opc_da
+                        .as_ref()
+                        .is_some_and(opc_da_consumer::Config::is_installed)
+                {
+                    return Err(error);
+                }
+                warning = Some(format!("Installed OPC DA startup failed: {error}"));
             }
         }
-        Ok(())
+        Ok(warning)
     }
     pub fn set_enabled(
         &mut self,
@@ -306,12 +331,16 @@ impl OptionalConsumers {
                     .ok_or_else(|| format!("Not configured: supply {}", config_flag(protocol)))?,
                 reader,
             )?),
-            Protocol::OpcDa => Box::new(opc_da_consumer::start(
-                self.opc_da
-                    .clone()
-                    .ok_or_else(|| format!("Not configured: supply {}", config_flag(protocol)))?,
-                reader,
-            )?),
+            Protocol::OpcDa => {
+                return opc_da_consumer::start(
+                    registry,
+                    id(protocol),
+                    self.opc_da.as_ref().ok_or_else(|| {
+                        format!("Not configured: supply {}", config_flag(protocol))
+                    })?,
+                    reader,
+                );
+            }
         };
         registry
             .register(id(protocol), owner)

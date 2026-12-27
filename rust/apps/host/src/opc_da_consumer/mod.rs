@@ -1,6 +1,6 @@
 //! Child-process ownership isolates COM and blocking pipes from acquisition.
 mod config;
-use crate::consumers::{Lifecycle, Status};
+use crate::consumers::{ConsumerId, Lifecycle, Registry, Status};
 pub use config::Config;
 use icem_core::publication::SnapshotReader;
 use icem_opc_da_codec::{Frame, READY, write_frame};
@@ -15,201 +15,241 @@ use std::{
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
-struct RunningGuard(Arc<AtomicBool>);
-impl Drop for RunningGuard {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Release);
-    }
-}
-pub struct Sidecar {
-    child: Arc<Mutex<std::process::Child>>,
+type Worker = JoinHandle<Result<(), String>>;
+
+struct Sidecar {
+    child: Arc<Mutex<Process>>,
     cancel: Arc<AtomicBool>,
-    alive: Arc<AtomicBool>,
-    running: Arc<AtomicBool>,
-    done: mpsc::Receiver<Result<(), String>>,
-    worker: Option<JoinHandle<()>>,
+    worker: Option<Worker>,
+    monitor: Option<Worker>,
     waited: bool,
 }
-pub fn start(config: Config, reader: SnapshotReader) -> Result<Sidecar, String> {
+pub fn start(
+    registry: &mut Registry,
+    id: ConsumerId,
+    config: &Config,
+    reader: SnapshotReader,
+) -> Result<(), String> {
     if !cfg!(windows) {
         return Err("OPC DA requires Windows".into());
     }
-    let mut command = Command::new(config.sidecar);
-    command.arg("--ipc-v1");
-    spawn(command, reader, config.interval, config.watchdog)
+    registry.start_owned(
+        id,
+        || {
+            let mut command = Command::new(config.path()?);
+            command.arg("--ipc-v1");
+            Sidecar::launch(command)
+        },
+        |sidecar| sidecar.initialize(reader, config.interval, config.watchdog, thread_builder),
+    )
 }
-fn spawn(
-    mut command: Command,
-    reader: SnapshotReader,
-    interval: Duration,
-    watchdog: Duration,
-) -> Result<Sidecar, String> {
-    let mut process = command
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|e| format!("OPC DA spawn: {e}"))?;
-    let Some(mut input) = process.stdin.take() else {
-        let _ = process.kill();
-        let _ = process.wait();
-        return Err("OPC DA stdin unavailable".into());
-    };
-    let Some(mut output) = process.stdout.take() else {
-        let _ = process.kill();
-        let _ = process.wait();
-        return Err("OPC DA stdout unavailable".into());
-    };
-    let child = Arc::new(Mutex::new(process));
-    let cancel = Arc::new(AtomicBool::new(false));
-    let alive = Arc::new(AtomicBool::new(true));
-    let running = Arc::new(AtomicBool::new(false));
-    let finished = Arc::new(AtomicBool::new(false));
-    let heartbeat = Arc::new(Mutex::new(Instant::now()));
-    let (completed, done) = mpsc::sync_channel(1);
-    let (ready_send, ready) = mpsc::sync_channel(1);
-    let watch_cancel = cancel.clone();
-    let watch_finished = finished.clone();
-    let watch_beat = heartbeat.clone();
-    let watch_child = child.clone();
-    let watch_running = running.clone();
-    let monitor = thread::Builder::new()
-        .name("opc-da-watchdog".into())
-        .spawn(move || {
-            let _running_guard = RunningGuard(watch_running);
-            loop {
-                let expired = watch_beat.lock().map_or(true, |beat| {
-                    Instant::now()
-                        .checked_duration_since(*beat)
-                        .is_none_or(|age| age >= watchdog)
-                });
-                let stop = watch_cancel.load(Ordering::Acquire)
-                    || watch_finished.load(Ordering::Acquire)
-                    || expired;
-                let mut child = watch_child
-                    .lock()
-                    .map_err(|_| "OPC DA child poisoned".to_owned())?;
-                if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                    return if stop || status.success() {
-                        Ok(())
-                    } else {
-                        Err(format!("OPC DA child exited: {status}"))
-                    };
-                }
-                if stop {
-                    child.kill().map_err(|e| format!("OPC DA kill: {e}"))?;
-                    child.wait().map_err(|e| format!("OPC DA reap: {e}"))?;
-                    return if expired && !watch_cancel.load(Ordering::Acquire) {
-                        Err("OPC DA watchdog expired".into())
-                    } else {
-                        Ok(())
-                    };
-                }
-                drop(child);
-                thread::sleep(Duration::from_millis(10));
-            }
+
+fn thread_builder(name: &str) -> Result<thread::Builder, String> {
+    Ok(thread::Builder::new().name(name.to_owned()))
+}
+
+impl Sidecar {
+    // All operations after process creation run with an owner, including pipe
+    // extraction and both thread spawns. The IPC closure never owns the watchdog.
+    fn launch(mut command: Command) -> Result<Self, String> {
+        let process = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| format!("OPC DA spawn: {e}"))?;
+        Ok(Self {
+            child: Arc::new(Mutex::new(Process {
+                handle: process,
+                terminating: false,
+            })),
+            cancel: Arc::new(AtomicBool::new(false)),
+            worker: None,
+            monitor: None,
+            waited: false,
         })
-        .map_err(|e| {
-            if let Ok(mut child) = child.lock() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            format!("OPC DA watchdog spawn: {e}")
-        })?;
-    let io_cancel = cancel.clone();
-    let io_alive = alive.clone();
-    let io_running = running.clone();
-    let io_finished = finished.clone();
-    let worker_result = thread::Builder::new()
-        .name("opc-da-ipc".into())
-        .spawn(move || {
-            let result = (|| -> Result<(), String> {
-                let mut ack = [0; 8];
-                output
-                    .read_exact(&mut ack)
-                    .map_err(|e| format!("OPC DA ready: {e}"))?;
-                if &ack != READY {
-                    return Err("OPC DA invalid ready version".into());
-                }
-                io_running.store(true, Ordering::Release);
-                let _ = ready_send.send(());
-                let mut sequence = 0u64;
-                while !io_cancel.load(Ordering::Acquire) {
-                    sequence = sequence.checked_add(1).ok_or("OPC DA sequence exhausted")?;
-                    let state = reader
-                        .latest()
-                        .map_err(|e| format!("OPC DA publication: {e:?}"))?;
-                    // Only one encoded frame exists; a stalled child cannot queue snapshots.
-                    *heartbeat.lock().map_err(|_| "OPC DA heartbeat poisoned")? = Instant::now();
-                    // READY/previous ACK grants receiver credit before this age sample.
-                    let frame = Frame::from_publication(state, sequence, Instant::now());
-                    write_frame(&mut input, &frame).map_err(|e| format!("OPC DA write: {e}"))?;
-                    output
-                        .read_exact(&mut ack)
-                        .map_err(|e| format!("OPC DA ack: {e}"))?;
-                    if u64::from_le_bytes(ack) != sequence {
-                        return Err("OPC DA sequence mismatch".into());
-                    }
-                    // Idle interval is cancellable and does not consume watchdog budget.
-                    let until = Instant::now() + interval;
-                    while !io_cancel.load(Ordering::Acquire) && Instant::now() < until {
-                        *heartbeat.lock().map_err(|_| "OPC DA heartbeat poisoned")? =
-                            Instant::now();
+    }
+
+    fn initialize(
+        &mut self,
+        reader: SnapshotReader,
+        interval: Duration,
+        watchdog: Duration,
+        builder: impl Fn(&str) -> Result<thread::Builder, String>,
+    ) -> Result<(), String> {
+        let (mut input, mut output) = {
+            let mut child = self.child.lock().map_err(|_| "OPC DA child poisoned")?;
+            (
+                child
+                    .handle
+                    .stdin
+                    .take()
+                    .ok_or("OPC DA stdin unavailable")?,
+                child
+                    .handle
+                    .stdout
+                    .take()
+                    .ok_or("OPC DA stdout unavailable")?,
+            )
+        };
+        let heartbeat = Arc::new(Mutex::new(Instant::now()));
+        let (ready_send, ready) = mpsc::sync_channel(1);
+        let watch_beat = heartbeat.clone();
+        let watch_child = self.child.clone();
+        let io_cancel = self.cancel.clone();
+        let (finished, completion) = mpsc::sync_channel::<()>(0);
+        self.monitor = Some(
+            builder("opc-da-watchdog")?
+                .spawn(move || {
+                    loop {
+                        let expired = watch_beat
+                            .lock()
+                            .map_or(true, |beat| beat.elapsed() >= watchdog);
+                        // The worker exclusively owns the sender. Disconnect also
+                        // covers panic, or a failed spawn that drops its closure.
+                        let ended =
+                            matches!(completion.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+                        let mut child = watch_child
+                            .lock()
+                            .map_err(|_| "OPC DA child poisoned".to_owned())?;
+                        if child.exited()? {
+                            return Ok(());
+                        }
+                        if ended || expired {
+                            child.terminate()?;
+                        }
+                        drop(child);
                         thread::sleep(Duration::from_millis(10));
                     }
-                }
-                Ok(())
-            })();
-            io_finished.store(true, Ordering::Release);
-            drop(input);
-            drop(output);
-            let watched = monitor
-                .join()
-                .map_err(|_| "OPC DA watchdog panicked".into())
-                .and_then(|r| r);
-            io_running.store(false, Ordering::Release);
-            io_alive.store(false, Ordering::Release);
-            let result = if io_cancel.load(Ordering::Acquire) {
-                watched
-            } else {
-                result.and(watched)
-            };
-            let _ = completed.send(result);
-        });
-    let worker = match worker_result {
-        Ok(worker) => worker,
-        Err(error) => {
-            cancel.store(true, Ordering::Release);
-            return Err(format!("OPC DA worker spawn: {error}"));
-        }
-    };
-    let mut handle = Sidecar {
-        child,
-        cancel,
-        alive,
-        running,
-        done,
-        worker: Some(worker),
-        waited: false,
-    };
-    if ready
-        .recv_timeout(watchdog + Duration::from_millis(200))
-        .is_err()
-    {
-        let _ = handle.stop(Instant::now() + Duration::from_secs(1));
-        return Err("OPC DA startup handshake failed".into());
+                })
+                .map_err(|e| format!("OPC DA watchdog spawn: {e}"))?,
+        );
+        self.worker = Some(
+            builder("opc-da-ipc")?
+                .spawn(move || {
+                    let _finished = finished;
+                    let mut ack = [0; 8];
+                    let handshake = output
+                        .read_exact(&mut ack)
+                        .map_err(|e| format!("OPC DA ready: {e}"))
+                        .and_then(|()| {
+                            if &ack == READY {
+                                Ok(())
+                            } else {
+                                Err("OPC DA invalid ready version".into())
+                            }
+                        });
+                    let accepted = handshake.is_ok();
+                    if ready_send.send(handshake).is_err() || !accepted {
+                        return Ok(());
+                    }
+                    let result = (|| -> Result<(), String> {
+                        let mut sequence = 0u64;
+                        while !io_cancel.load(Ordering::Acquire) {
+                            sequence =
+                                sequence.checked_add(1).ok_or("OPC DA sequence exhausted")?;
+                            let state = reader
+                                .latest()
+                                .map_err(|e| format!("OPC DA publication: {e:?}"))?;
+                            // Only one encoded frame exists; a stalled child cannot queue snapshots.
+                            *heartbeat.lock().map_err(|_| "OPC DA heartbeat poisoned")? =
+                                Instant::now();
+                            // READY/previous ACK grants receiver credit before this age sample.
+                            let frame = Frame::from_publication(state, sequence, Instant::now());
+                            write_frame(&mut input, &frame)
+                                .map_err(|e| format!("OPC DA write: {e}"))?;
+                            output
+                                .read_exact(&mut ack)
+                                .map_err(|e| format!("OPC DA ack: {e}"))?;
+                            if u64::from_le_bytes(ack) != sequence {
+                                return Err("OPC DA sequence mismatch".into());
+                            }
+                            // Idle interval is cancellable and does not consume watchdog budget.
+                            let until = Instant::now() + interval;
+                            while !io_cancel.load(Ordering::Acquire) && Instant::now() < until {
+                                *heartbeat.lock().map_err(|_| "OPC DA heartbeat poisoned")? =
+                                    Instant::now();
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                        }
+                        Ok(())
+                    })();
+                    if io_cancel.load(Ordering::Acquire) {
+                        Ok(())
+                    } else {
+                        result
+                    }
+                })
+                .map_err(|e| format!("OPC DA worker spawn: {e}"))?,
+        );
+        ready
+            .recv_timeout(watchdog + Duration::from_millis(200))
+            .map_err(|e| format!("OPC DA startup handshake failed: {e}"))?
     }
-    Ok(handle)
+
+    fn active(&self) -> bool {
+        [&self.worker, &self.monitor]
+            .into_iter()
+            .flatten()
+            .any(|thread| !thread.is_finished())
+    }
 }
+
+// Keep cancellation and watchdog termination idempotent on a shared handle.
+// Never hold the mutex across a blocking wait.
+struct Process {
+    handle: std::process::Child,
+    terminating: bool,
+}
+impl Process {
+    fn exited(&mut self) -> Result<bool, String> {
+        self.handle
+            .try_wait()
+            .map(|status| status.is_some())
+            .map_err(|e| format!("OPC DA reap: {e}"))
+    }
+
+    fn terminate(&mut self) -> Result<(), String> {
+        if self.terminating || self.exited()? {
+            return Ok(());
+        }
+        // A natural exit racing with kill also satisfies the request.
+        if let Err(error) = self.handle.kill()
+            && !self.exited()?
+        {
+            return Err(format!("OPC DA kill: {error}"));
+        }
+        self.terminating = true;
+        Ok(())
+    }
+}
+
+fn join(worker: Option<Worker>, role: &str) -> Result<(), String> {
+    match worker {
+        Some(worker) => worker
+            .join()
+            .map_err(|_| format!("OPC DA {role} panicked"))?,
+        None => Ok(()),
+    }
+}
+
 impl Lifecycle for Sidecar {
     fn status(&self) -> Status {
         if self.cancel.load(Ordering::Acquire) {
-            if self.alive.load(Ordering::Acquire) {
+            if self.worker.is_some() || self.monitor.is_some() {
                 Status::Stopping
             } else {
                 Status::Stopped
             }
-        } else if self.running.load(Ordering::Acquire) && self.alive.load(Ordering::Acquire) {
+        } else if self
+            .worker
+            .as_ref()
+            .is_some_and(|thread| !thread.is_finished())
+            && self
+                .monitor
+                .as_ref()
+                .is_some_and(|thread| !thread.is_finished())
+        {
             Status::Running
         } else {
             Status::Faulted
@@ -217,32 +257,33 @@ impl Lifecycle for Sidecar {
     }
     fn cancel(&mut self) -> Result<(), String> {
         self.cancel.store(true, Ordering::Release);
-        // Retain ownership in the handle even if the monitor encounters an OS error.
-        let mut child = self.child.lock().map_err(|_| "OPC DA child poisoned")?;
-        if child.try_wait().map_err(|e| e.to_string())?.is_none() {
-            child
-                .kill()
-                .map_err(|e| format!("OPC DA cancel kill: {e}"))?;
-        }
-        Ok(())
+        self.child
+            .lock()
+            .map_err(|_| "OPC DA child poisoned")?
+            .terminate()
     }
 
     fn stop(&mut self, deadline: Instant) -> Result<(), String> {
-        self.cancel()?;
         self.waited = true;
-        if self.worker.is_none() {
-            return Ok(());
+        self.cancel()?;
+        loop {
+            let exited = self
+                .child
+                .lock()
+                .map_err(|_| "OPC DA child poisoned")?
+                .exited()?;
+            if exited && !self.active() {
+                break;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err("OPC DA shutdown deadline".into());
+            }
+            thread::sleep(remaining.min(Duration::from_millis(5)));
         }
-        let result = self
-            .done
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|e| format!("OPC DA shutdown deadline: {e}"))?;
-        if let Some(worker) = self.worker.take() {
-            worker
-                .join()
-                .map_err(|_| "OPC DA worker panicked".to_owned())?;
-        }
-        result
+        let worker = join(self.worker.take(), "worker");
+        let monitor = join(self.monitor.take(), "watchdog");
+        worker.and(monitor)
     }
 }
 impl Drop for Sidecar {
@@ -254,9 +295,93 @@ impl Drop for Sidecar {
         }
     }
 }
+
+#[test]
+fn incomplete_stop_retains_child_and_worker_until_a_second_stop() -> Result<(), String> {
+    let id = ConsumerId("opc-da");
+    let mut registry = Registry::new();
+    let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+    command.arg("--list");
+    let mut sidecar = Sidecar::launch(command)?;
+    let child = Arc::clone(&sidecar.child);
+    let (release, held) = mpsc::sync_channel(1);
+    sidecar.worker = Some(thread::spawn(move || {
+        held.recv_timeout(Duration::from_secs(5))
+            .map_err(|e| format!("test worker: {e}"))
+    }));
+    registry
+        .register(id, Box::new(sidecar))
+        .map_err(|_| "duplicate owner")?;
+    assert!(registry.stop_one(id, Instant::now()).is_err());
+    assert_eq!(registry.status(id), Some(Status::Stopping));
+    assert_eq!(Arc::strong_count(&child), 2);
+    release.send(()).map_err(|e| e.to_string())?;
+    registry.stop_one(id, Instant::now() + Duration::from_secs(2))?;
+    assert!(registry.status(id).is_none());
+    assert_eq!(Arc::strong_count(&child), 1);
+    assert!(child.lock().map_err(|_| "poison")?.exited()?);
+    Ok(())
+}
+
+#[test]
+fn partially_started_sidecar_is_reaped_on_thread_or_handshake_failure() -> Result<(), String> {
+    let id = ConsumerId("opc-da");
+    let mut registry = Registry::new();
+    for rejected_thread in [Some("opc-da-watchdog"), Some("opc-da-ipc"), None] {
+        let (_, reader) = icem_core::publication::latest_snapshot();
+        let mut observer = None;
+        let result = registry.start_owned(
+            id,
+            || {
+                // The current unit-test binary lists its tests instead of sending READY.
+                // No COM server or station is started.
+                let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+                command.arg("--list");
+                let owner = Sidecar::launch(command)?;
+                observer = Some(Arc::clone(&owner.child));
+                Ok(owner)
+            },
+            |sidecar| {
+                sidecar.initialize(
+                    reader,
+                    Duration::from_millis(50),
+                    Duration::from_secs(2),
+                    |name| {
+                        if rejected_thread == Some(name) {
+                            return Err(format!("injected {name}"));
+                        }
+                        thread_builder(name)
+                    },
+                )
+            },
+        );
+        let error = result.err().ok_or("unexpected startup success")?;
+        assert!(
+            error.contains(rejected_thread.unwrap_or("ready")),
+            "{error}"
+        );
+        assert!(registry.status(id).is_none(), "{error}");
+        let child = observer.ok_or("child was never created")?;
+        assert_eq!(Arc::strong_count(&child), 1);
+        assert!(child.lock().map_err(|_| "poison")?.exited()?);
+    }
+    Ok(())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    fn spawn(
+        command: Command,
+        reader: SnapshotReader,
+        interval: Duration,
+        watchdog: Duration,
+    ) -> Result<Sidecar, String> {
+        let mut handle = Sidecar::launch(command)?;
+        handle.initialize(reader, interval, watchdog, thread_builder)?;
+        Ok(handle)
+    }
+
     fn helper(code: &str) -> Command {
         let mut command = Command::new("python3");
         command.args(["-u", "-c", code]);
@@ -274,7 +399,7 @@ mod tests {
             Duration::from_millis(200),
         )?;
         let deadline = Instant::now() + Duration::from_secs(2);
-        while sidecar.alive.load(Ordering::Acquire) && Instant::now() < deadline {
+        while sidecar.active() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(sidecar.status(), Status::Faulted);
@@ -350,7 +475,7 @@ mod tests {
             );
         }
         let deadline = Instant::now() + Duration::from_secs(2);
-        while child.alive.load(Ordering::Acquire) && Instant::now() < deadline {
+        while child.active() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(10));
         }
         assert_eq!(child.status(), Status::Faulted);

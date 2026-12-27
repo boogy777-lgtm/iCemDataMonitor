@@ -19,6 +19,10 @@ impl Drop for OwnedHost {
 
 impl TestDirectory {
     fn host(&self, pipe: &str) -> ProcessCommand {
+        self.host_at(pipe, "127.0.0.1:0")
+    }
+
+    fn host_at(&self, pipe: &str, bind: &str) -> ProcessCommand {
         let mut command = ProcessCommand::new(self.path().join("icem-host-dev.exe"));
         command
             .env("PROGRAMDATA", self.path().join("programdata"))
@@ -32,7 +36,7 @@ impl TestDirectory {
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../../assets/iCemDataMonitor.ico"),
             )
-            .args(["--bind", "127.0.0.1:0", "--web-bind", "127.0.0.1:0"])
+            .args(["--bind", bind, "--web-bind", "127.0.0.1:0"])
             .args(["--rpc-pipe", pipe, "--duration-ms", "15000"])
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
@@ -151,19 +155,125 @@ fn installed_da_plan_and_failure_reach_the_real_pipe_without_touching_ini()
         drop(host);
     }
 
-    // ON with an absent bundled sidecar retains the existing fail-fast behavior.
+    // Missing packaged DA must not prevent the station or other configured
+    // protocols from becoming available. Preserve the operator's startup plan.
     let ini = root.path().join("config.ini");
     let mut station = icem_config::IniOptions::read_existing(&ini)?;
     station.opcda_on = 1;
+    station.modbus_on = 1;
     std::fs::write(&ini, station.render())?;
     let original = std::fs::read(&ini)?;
-    let mut host = OwnedHost(
-        root.host(&format!("icem-missing-da-{}", std::process::id()))
-            .stderr(Stdio::piped())
+    let pipe = format!("icem-missing-da-{}", std::process::id());
+    let modbus = TcpListener::bind("127.0.0.1:0")?;
+    let address = modbus.local_addr()?;
+    let ua = TcpListener::bind("127.0.0.1:0")?;
+    std::fs::write(
+        root.path().join("ua.json"),
+        format!(
+            r#"{{"bind":"{}","profile":"loopback-anonymous-none","update_interval_ms":200}}"#,
+            ua.local_addr()?,
+        ),
+    )?;
+    drop((modbus, ua));
+    let host = OwnedHost(
+        root.host_at(&pipe, &address.to_string())
+            .arg("--opcua-config")
+            .arg(root.path().join("ua.json"))
             .spawn()?,
     );
-    assert_da_start_failure(&mut host)?;
+    let initial = runtime.block_on(wait_protocol(&pipe))?;
+    assert!(initial.opcua.running && initial.opcda.configured);
+    assert!(!initial.opcda.enabled && !initial.opcda.running);
+    assert!(initial.opcda.error.contains("OPC DA spawn"), "{initial:?}");
+    assert!(TcpStream::connect(address).is_ok());
+    drop(host);
+    let startup_log = root
+        .path()
+        .join("programdata/Halliburton/iCem/DataMonitoring/Logs/iCemDataMonitor.Host/startup.log");
+    let log = std::fs::read_to_string(startup_log)?;
+    assert!(log.contains("Installed OPC DA startup failed: OPC DA spawn"));
     assert_eq!(std::fs::read(&ini)?, original);
+    Ok(())
+}
+
+#[test]
+fn opt_in_station_plan_controls_ua_across_restarts_and_keeps_ini_da_off()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = TestDirectory::for_host(
+        std::env::temp_dir().join(format!("icem-plan-ua-{}", std::process::id())),
+    )?;
+    std::fs::copy(
+        env!("CARGO_BIN_EXE_icem-host-dev"),
+        root.path().join("icem-host-dev.exe"),
+    )?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let ua = root.path().join("ua.json");
+    // Keep the plan in the installed location. The live logger holds
+    // read-only directory handles to this directory and its ancestors.
+    let runtime_dir = root
+        .path()
+        .join("programdata/Halliburton/iCem/DataMonitoring");
+    std::fs::create_dir_all(&runtime_dir)?;
+    let plan = runtime_dir.join("protocol-plan.json");
+    let original_plan = br#"{"mqtt":false,"opcua":false,"opcda":true}"#;
+    for save in [false, true] {
+        let pipe = format!("icem-ua-plan-{}-{save}", std::process::id());
+        let original = root.station(&pipe, false, save)?;
+        std::fs::write(&plan, original_plan)?;
+        let launch = |name: &str| {
+            root.host(name)
+                .arg("--opcua-config")
+                .arg(&ua)
+                .arg("--protocol-plan")
+                .arg(&plan)
+                .spawn()
+                .map(OwnedHost)
+        };
+        let address = TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        std::fs::write(
+            &ua,
+            format!(
+                r#"{{"bind":"{address}","profile":"loopback-anonymous-none","update_interval_ms":200}}"#
+            ),
+        )?;
+        let host = launch(&pipe)?;
+        let initial = runtime.block_on(wait_protocol(&pipe))?;
+        assert!(initial.opcua.configured && !initial.opcua.enabled && !initial.opcua.running);
+        assert!(
+            initial.opcda.configured && !initial.opcda.enabled && initial.opcda.error.is_empty()
+        );
+        assert_eq!(std::fs::read(&plan)?, original_plan);
+        let start = runtime.block_on(protocol_control::request(
+            &pipe,
+            Command::Set {
+                protocol: Protocol::OpcUa,
+                enabled: true,
+            },
+        ))?;
+        assert!(start.ok && start.opcua.running, "{start:?}");
+        let stored = std::fs::read(&plan)?;
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&stored)?,
+            serde_json::json!({"mqtt":false, "opcua":save, "opcda":true})
+        );
+        if !save {
+            assert_eq!(stored, original_plan);
+        }
+        drop(host);
+        let successor = format!("{pipe}-again");
+        let host = launch(&successor)?;
+        let after = runtime.block_on(wait_protocol(&successor))?;
+        assert_eq!(after.opcua.running, save, "{after:?}");
+        assert_eq!(after.opcua.enabled, save);
+        assert!(!after.opcda.enabled && after.opcda.error.is_empty());
+        drop(host);
+        assert_eq!(
+            std::fs::read(root.path().join("config.ini"))?,
+            original.as_bytes()
+        );
+    }
     Ok(())
 }
 
@@ -250,6 +360,36 @@ fn installed_da_controls_own_a_test_ipc_peer_without_persisting_the_plan()
         drop(host);
         std::fs::remove_file(&marker)?;
     }
+
+    // Prevent the test peer from opening its marker. It exits before READY.
+    // Restoring the marker path permits one manual retry without restarting Host.
+    std::fs::create_dir(&marker)?;
+    let pipe = format!("icem-da-retry-{}", std::process::id());
+    let original = root.station(&pipe, true, true)?;
+    let host = OwnedHost(root.host(&pipe).spawn()?);
+    let initial = runtime.block_on(wait_protocol(&pipe))?;
+    assert!(initial.opcda.configured && !initial.opcda.enabled && !initial.opcda.running);
+    assert!(initial.opcda.error.contains("OPC DA ready"), "{initial:?}");
+    std::fs::remove_dir(&marker)?;
+    for enabled in [true, false] {
+        let reply = runtime.block_on(protocol_control::request(
+            &pipe,
+            Command::Set {
+                protocol: Protocol::OpcDa,
+                enabled,
+            },
+        ))?;
+        assert!(reply.ok && reply.opcda.error.is_empty(), "{reply:?}");
+        assert_eq!(reply.opcda.running, enabled);
+        assert_eq!(reply.opcda.enabled, enabled);
+    }
+    assert_eq!(std::fs::read_to_string(&marker)?.lines().count(), 1);
+    assert_eq!(
+        std::fs::read(root.path().join("config.ini"))?,
+        original.as_bytes()
+    );
+    drop(host);
+    std::fs::remove_file(&marker)?;
 
     // An explicit missing executable wins over the working bundled test peer.
     let explicit = root.path().join("explicit-da.json");

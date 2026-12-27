@@ -34,6 +34,8 @@ mod mqtt_consumer;
 mod opc_da_consumer;
 mod opcua_consumer;
 mod optional_consumers;
+mod protocol_plan;
+mod station_network;
 mod web_consumer;
 #[cfg(windows)]
 mod windows;
@@ -56,6 +58,7 @@ struct Options {
     web: Option<SocketAddr>,
     web_on: bool,
     opc_da: bool,
+    protocol_plan: Option<protocol_plan::Plan>,
     set_as_default: bool,
     theme: PathBuf,
     registry: Option<PathBuf>,
@@ -88,6 +91,7 @@ fn options() -> Result<Options, String> {
     let mut mqtt = None;
     let mut opcua = None;
     let mut opc_da_config = None;
+    let mut plan_path = None;
     while let Some(key) = args.next() {
         if key == "--autostart" {
             autostart = true;
@@ -108,7 +112,15 @@ fn options() -> Result<Options, String> {
             }
             "--bus-map" => map = Some(value),
             "--bus-mutex" => mutex = Some(value),
+            "--protocol-plan" => {
+                if plan_path.replace(PathBuf::from(value)).is_some() {
+                    return Err("duplicate --protocol-plan".into());
+                }
+            }
             "--bind" => {
+                if bind.is_some() {
+                    return Err("duplicate --bind".into());
+                }
                 bind = Some(
                     value
                         .parse::<SocketAddr>()
@@ -173,6 +185,10 @@ fn options() -> Result<Options, String> {
     {
         return Err("choose exactly one of --modbus-fixture, --bus-live, --station-config".into());
     }
+    if plan_path.is_some() && !(autostart || config.is_some()) {
+        return Err("--protocol-plan requires a station configuration".into());
+    }
+    let protocol_plan = plan_path.map(protocol_plan::Plan::load).transpose()?;
     let settings = if autostart || config.is_some() {
         let paths = match config.take() {
             Some(path) => icem_config::StationPaths::explicit(path),
@@ -224,9 +240,9 @@ fn options() -> Result<Options, String> {
     } else {
         1502
     };
-    let bind = bind.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)));
-    if !bind.ip().is_loopback() || duration > 3_600_000 {
-        return Err("development host requires loopback and duration 0..3600000 ms (0 = until lifecycle stop)".into());
+    let bind = station_network::modbus(has_config, port, bind)?;
+    if duration > 3_600_000 {
+        return Err("duration must be 0..3600000 ms (0 = until lifecycle stop)".into());
     }
     Ok(Options {
         input,
@@ -240,6 +256,7 @@ fn options() -> Result<Options, String> {
         web,
         web_on: settings.web_on == 1,
         opc_da: settings.opcda_on == 1,
+        protocol_plan,
         set_as_default: settings.ui_set_as_default == 1,
         theme,
         registry,
@@ -251,7 +268,7 @@ fn options() -> Result<Options, String> {
         opcua,
         opc_da_config: match opc_da_config {
             Some(config) => Some(config),
-            None if autostart => Some(opc_da_consumer::Config::installed()?),
+            None if autostart => Some(opc_da_consumer::Config::installed()),
             None => None,
         },
     })
@@ -366,9 +383,16 @@ fn run<D: icem_platform_windows::console::Device>(
         options.opc_da_config.take(),
         acquisition.snapshot_reader(),
     );
-    // Retain fail-fast until a sidecar that fails after spawn can keep its owner
-    // on cleanup failure; otherwise Host could report ready with an unowned child.
-    optional.start_configured(&mut consumers, options.opc_da)?;
+    if let Some(warning) = optional.start_configured(&mut consumers, |protocol| {
+        (protocol != optional_consumers::Protocol::OpcDa || options.opc_da)
+            && options
+                .protocol_plan
+                .as_ref()
+                .is_none_or(|plan| plan.allows(protocol))
+    })? {
+        logs.record(&warning);
+        diagnostic!("{warning}");
+    }
     let (server_slot, modbus_handle) = modbus_consumer::start(
         modbus_consumer::Config {
             address: options.bind,
@@ -590,7 +614,14 @@ fn run<D: icem_platform_windows::console::Device>(
             if request.response.is_closed() {
                 continue;
             }
-            let reply = optional.request(&mut consumers, request.command);
+            let mut reply = optional.request(&mut consumers, request.command);
+            if options.set_as_default
+                && let Some(plan) = &mut options.protocol_plan
+                && let Err(error) = plan.record(request.command, &mut reply)
+            {
+                logs.record(&error);
+                diagnostic!("{error}");
+            }
             let _ = request.response.send(reply);
         }
         while let Ok(request) = layer_requests.try_recv() {
@@ -709,7 +740,7 @@ fn main() -> ExitCode {
         .any(|a| matches!(a.as_str(), "--help" | "-h"))
     {
         diagnostic!(
-            "icem-host-dev [--autostart] [--ini PATH] [--port N]\nicem-host-dev [--start] snapshot|get main|lan|raw|header\nicem-host-dev stop|restart\nDevelopment: --modbus-fixture PATH | --bus-live PATH | --station-config PATH\nOptional MQTT publisher: --mqtt-config FILE\nOptional OPC UA server: --opcua-config FILE\nOptional OPC DA sidecar: --opc-da-config FILE"
+            "icem-host-dev [--autostart] [--ini PATH] [--port N] [--bind IP:PORT] [--protocol-plan FILE]\nicem-host-dev [--start] snapshot|get main|lan|raw|header\nicem-host-dev stop|restart\nDevelopment: --modbus-fixture PATH | --bus-live PATH | --station-config PATH\nOptional MQTT publisher: --mqtt-config FILE\nOptional OPC UA server: --opcua-config FILE\nOptional OPC DA sidecar: --opc-da-config FILE"
         );
         return ExitCode::SUCCESS;
     }

@@ -52,6 +52,20 @@ pub fn publish_file_no_replace(source: &Path, target: &std::ffi::OsStr) -> io::R
     rename_file(&source, target, false)
 }
 
+/// Replace a single sibling of the caller's staged file via its existing
+/// DELETE-capable handle. A pinned parent prevents path-based MoveFileExW.
+pub fn replace_staged_file(source: &File, target: &std::ffi::OsStr) -> io::Result<()> {
+    let mut components = Path::new(target).components();
+    if !matches!(components.next(), Some(Component::Normal(name)) if name == target)
+        || components.next().is_some()
+        || target.to_string_lossy().contains(':')
+    {
+        return Err(denied("replacement target must be one filename"));
+    }
+    regular(source)?;
+    rename_file(source, target, true)
+}
+
 fn rename_file(source: &File, target: &std::ffi::OsStr, replace: bool) -> io::Result<()> {
     #[repr(C)]
     struct Rename {
