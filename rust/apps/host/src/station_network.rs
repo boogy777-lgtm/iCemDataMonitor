@@ -7,7 +7,10 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 /// first, and exhaust its connect budget before trying the IPv4 address.
 /// Use one listener so both families share the SDK session limits and lifetime.
 pub fn opcua(port: u16) -> io::Result<TcpListener> {
-    let v4 = || TcpListener::bind((Ipv4Addr::UNSPECIFIED, port));
+    let v4 = || {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+        listen(socket, SocketAddr::from((Ipv4Addr::UNSPECIFIED, port)))
+    };
     let dual = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).and_then(|socket| {
         socket.set_only_v6(false)?;
         Ok(socket)
@@ -17,14 +20,21 @@ pub fn opcua(port: u16) -> io::Result<TcpListener> {
         return v4();
     };
     let address = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
-    if let Err(error) = socket.bind(&address.into()) {
+    match listen(socket, address) {
         // A disabled IPv6 stack can still allow socket creation. Never
         // hide a port collision or an access error behind another listener.
-        if error.kind() == io::ErrorKind::AddrNotAvailable {
-            return v4();
-        }
-        return Err(error);
+        Err(error) if error.kind() == io::ErrorKind::AddrNotAvailable => v4(),
+        result => result,
     }
+}
+
+fn listen(socket: Socket, address: SocketAddr) -> io::Result<TcpListener> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsSocket;
+        icem_windows_native::exclusive_socket_address(socket.as_socket())?;
+    }
+    socket.bind(&address.into())?;
     socket.listen(128)?;
     Ok(socket.into())
 }
@@ -80,6 +90,19 @@ mod tests {
         if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
             assert!(local.is_ipv6());
             connect(Ipv6Addr::LOCALHOST.into())?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn station_cannot_claim_an_occupied_ipv4_port() -> io::Result<()> {
+        for ip in [Ipv4Addr::UNSPECIFIED, Ipv4Addr::LOCALHOST] {
+            let other = TcpListener::bind((ip, 0))?;
+            let port = other.local_addr()?.port();
+            assert!(opcua(port).is_err(), "occupied {ip}:{port}");
+            drop(other);
+            let owner = opcua(port)?;
+            assert_eq!(owner.local_addr()?.port(), port);
         }
         Ok(())
     }

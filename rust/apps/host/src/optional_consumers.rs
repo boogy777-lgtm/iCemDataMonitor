@@ -128,7 +128,10 @@ mod tests {
         );
         let mut registry = Registry::new();
         let warning = optional.start_configured(&mut registry, |p| p == Protocol::OpcUa)?;
-        assert!(warning.is_some_and(|s| s.contains("OPC UA bind")));
+        assert!(
+            warning.as_ref().is_some_and(|s| s.contains("OPC UA bind")),
+            "expected bind error on port {port}, got {warning:?}"
+        );
         let status = optional.request(&mut registry, Command::Get);
         assert!(status.opcua.configured && !status.opcua.enabled && !status.opcua.error.is_empty());
         assert!(status.mqtt.configured && !status.mqtt.enabled);

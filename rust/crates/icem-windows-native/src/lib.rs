@@ -20,7 +20,7 @@ pub use pcap::{Adapter, CaptureSession, PacketSession, Pcap, adapter_mac, npcap_
 pub use serial::{SerialPort, serial_ports};
 
 #[cfg(windows)]
-pub use windows::{OwnedEvent, event_exists};
+pub use windows::{OwnedEvent, event_exists, exclusive_socket_address};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

@@ -327,3 +327,33 @@ impl OwnedEvent {
         }
     }
 }
+
+/// Reserve the bound endpoint for this socket on Windows (ADR 0020).
+/// The caller owns an initialized WinSock socket and calls this before bind.
+pub fn exclusive_socket_address(
+    socket: std::os::windows::io::BorrowedSocket<'_>,
+) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows_sys::Win32::Networking::WinSock::{
+        SO_EXCLUSIVEADDRUSE, SOCKET, SOCKET_ERROR, SOL_SOCKET, WSAGetLastError, setsockopt,
+    };
+    let enabled = 1_i32.to_ne_bytes();
+    // SAFETY: the live socket is borrowed through the synchronous call. The
+    // fixed four-byte BOOL is initialized, read-only and not retained by WinSock.
+    let result = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as SOCKET,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            enabled.as_ptr(),
+            enabled.len() as i32,
+        )
+    };
+    if result == SOCKET_ERROR {
+        // SAFETY: no preconditions, same thread immediately after setsockopt.
+        return Err(std::io::Error::from_raw_os_error(unsafe {
+            WSAGetLastError()
+        }));
+    }
+    Ok(())
+}
