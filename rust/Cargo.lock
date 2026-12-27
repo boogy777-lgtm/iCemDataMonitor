@@ -2626,6 +2626,7 @@ name = "icem-host-app"
 version = "0.1.0"
 dependencies = [
  "async-opcua",
+ "async-trait",
  "icem-bus",
  "icem-config",
  "icem-core",

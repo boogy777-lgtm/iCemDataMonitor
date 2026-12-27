@@ -41,7 +41,7 @@ impl Config {
     }
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let input: Input =
-            serde_json::from_slice(bytes).map_err(|e| format!("MQTT config: {e}"))?;
+            crate::config_object::parse(bytes).map_err(|e| format!("MQTT config: {e}"))?;
         if input.broker.port() == 0 || !crate::station_network::unicast(input.broker.ip()) {
             return Err("MQTT broker requires a unicast IP and nonzero port".into());
         }
@@ -91,6 +91,10 @@ mod tests {
     #[test]
     fn strict_typed_startup_config() {
         assert!(Config::parse(GOOD.as_bytes()).is_ok());
+        assert!(
+            Config::parse(br#"[{"mode":"tcp"},"127.0.0.1:1883","client","x",1,true,50,50]"#)
+                .is_err()
+        );
         for (key, bad) in [
             ("broker", serde_json::json!("0.0.0.0:1883")),
             ("broker", serde_json::json!("localhost:1883")),

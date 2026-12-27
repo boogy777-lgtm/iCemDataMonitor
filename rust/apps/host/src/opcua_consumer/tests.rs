@@ -48,6 +48,7 @@ fn strict_config_and_quality() {
         r#"{"bind":"127.0.0.1:4840","profile":"loopback-anonymous-none","update_interval_ms":50}"#;
     assert!(Config::parse(good.as_bytes()).is_ok());
     for bad in [
+        r#"["127.0.0.1:4840","loopback-anonymous-none",null,50]"#.to_owned(),
         good.replace("127.0.0.1", "0.0.0.0"),
         good.replace("4840", "0"),
         good.replace("loopback-anonymous-none", "none"),

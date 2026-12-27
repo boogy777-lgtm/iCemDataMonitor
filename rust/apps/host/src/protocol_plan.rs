@@ -36,7 +36,7 @@ fn read(file: &File) -> Result<Flags, String> {
     if bytes.len() > 4096 {
         return Err("protocol plan exceeds 4096 bytes".into());
     }
-    serde_json::from_slice(&bytes).map_err(|e| format!("invalid protocol plan: {e}"))
+    crate::config_object::parse(&bytes).map_err(|e| format!("invalid protocol plan: {e}"))
 }
 
 fn open(path: &Path) -> Result<File, String> {
@@ -52,6 +52,14 @@ fn open(path: &Path) -> Result<File, String> {
 
 impl Plan {
     pub fn load(path: PathBuf) -> Result<Self, String> {
+        let path = std::path::absolute(path).map_err(|e| e.to_string())?;
+        let name = path
+            .file_name()
+            .ok_or("missing protocol plan filename")?
+            .to_string_lossy();
+        if name.contains(':') || name.ends_with(['.', ' ']) {
+            return Err("invalid protocol plan filename".into());
+        }
         let saved = read(&open(&path)?)?;
         Ok(Self { path, saved })
     }
@@ -164,7 +172,10 @@ mod tests {
         let loaded = Plan::load(path.clone())?;
         assert!(loaded.allows(Protocol::Mqtt) && loaded.allows(Protocol::OpcDa));
         assert!(!loaded.allows(Protocol::OpcUa));
-        let lock = File::open(dir.path().join("startup.json.lock"))?;
+        let lock = File::options()
+            .read(true)
+            .write(true)
+            .open(dir.path().join("startup.json.lock"))?;
         lock.try_lock()?;
         assert!(plan.save(Protocol::OpcDa, false).is_err());
         assert!(Plan::load(path)?.allows(Protocol::OpcDa));
@@ -178,6 +189,7 @@ mod tests {
         assert!(Plan::load(path.clone()).is_err());
         for bad in [
             "{}".to_owned(),
+            "[true,false,true]".to_owned(),
             BASE.replace("false", "null"),
             BASE.replace("{", "{\"mqtt\":true,"),
             BASE.replace("{", "{\"other\":true,"),

@@ -111,12 +111,15 @@ def main():
             evidence / 'pip-install.log', env=env)
         run([python, '-m', 'pip', '--isolated', 'check'], evidence / 'pip-check.log', env=env)
         run([python, '-m', 'pip', '--isolated', 'list', '--format=json'], evidence / 'python-versions.json', env=env)
+        mqtt = ['--mosquitto', binaries / 'mosquitto.exe', '--subscriber', binaries / 'mosquitto_sub.exe']
         for script, output, extra in (
-            ('nplus1_mqtt_broker.py', 'mqtt.json', ['--mosquitto', binaries / 'mosquitto.exe', '--subscriber', binaries / 'mosquitto_sub.exe']),
-            ('nplus1_opcua_client.py', 'opcua.json', [])):
+            ('nplus1_mqtt_broker.py', 'mqtt.json', mqtt),
+            ('nplus1_opcua_client.py', 'opcua.json', []),
+            ('nplus1_mqtt_broker.py', 'mqtt_tls.json', [*mqtt, '--tls-only'])):
             report = evidence / output
+            log = evidence / ('mqtt_tls.log' if '--tls-only' in extra else script + '.log')
             run([python, HERE / script, '--host', args.host.resolve(), '--fixture', args.fixture.resolve(),
-                 '--output', report, *extra], evidence / (script + '.log'), timeout=100, env=env)
+                 '--output', report, *extra], log, timeout=100, env=env)
             data = json.loads(report.read_text())
             if data['result'] != 'PASS' or data['host_exit'] != 0:
                 raise RuntimeError(f'Failed counterpart: {output}')

@@ -1,5 +1,7 @@
 # P7b — read-only OPC DA sidecar
 
+[Профили станции, сертификаты, автозапуск и восстановление после сбоя](STATION_RECOVERY.ru.md)
+
 **Текущий статус, 26 октября 2026:** согласованный software scope и N+1 v1.7
 реализованы; [tracker](NPLUS1_TRACKER.ru.md) содержит точные checkpoints.
 Hardware/operator/visual/real SDK/release acceptance и production cutover

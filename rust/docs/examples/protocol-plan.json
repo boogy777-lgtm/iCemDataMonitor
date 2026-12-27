@@ -1,0 +1,5 @@
+{
+  "mqtt": true,
+  "opcua": true,
+  "opcda": false
+}

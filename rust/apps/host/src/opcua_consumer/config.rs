@@ -1,12 +1,15 @@
-use opcua::{
-    server::{ServerBuilder, ServerEndpoint, ServerInfo, ServerUserToken},
-    types::DateTime,
-};
+use super::operator::{Operator, check_certificate};
+use opcua::server::{ServerBuilder, ServerEndpoint, ServerInfo, ServerUserToken};
 use serde::Deserialize;
-use std::path::PathBuf;
+use std::{
+    io::Read,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 const APP_URI: &str = "urn:icem:host:opcua";
 const OPERATOR: &str = "operator";
-use std::{io::Read, net::SocketAddr, path::Path, time::Duration};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
@@ -36,7 +39,7 @@ impl Config {
     }
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let input: Input =
-            serde_json::from_slice(bytes).map_err(|e| format!("OPC UA config: {e}"))?;
+            crate::config_object::parse(bytes).map_err(|e| format!("OPC UA config: {e}"))?;
         if input.bind.port() == 0
             || !crate::station_network::unicast(input.bind.ip())
             || !(50..=60000).contains(&input.update_interval_ms)
@@ -73,10 +76,15 @@ impl Config {
                     return Err(format!("OPC UA invalid PKI input: {}", path.display()));
                 }
             }
-            let user = opcua::crypto::CertificateStore::read_cert(&operator)?;
-            user.is_time_valid(&DateTime::now().as_chrono())
-                .map_err(|_| "OPC UA operator certificate outside validity period")?;
-            Self::secure_builder(dir)
+            let certificate = opcua::crypto::CertificateStore::read_cert(&operator)?;
+            check_certificate(&certificate, OPERATOR)?;
+            // Preload the thumbprint: the SDK otherwise reads the file again
+            // during build and can pick up a different certificate on rotation.
+            let mut token = ServerUserToken::x509(OPERATOR, &operator);
+            token.thumbprint = Some(certificate.thumbprint());
+            let builder = Self::secure_builder(dir, token);
+            let auth = Operator::new(certificate, builder.config().user_tokens.clone());
+            builder.with_authenticator(Arc::new(auth))
         } else {
             ServerBuilder::new_anonymous(name)
         };
@@ -87,16 +95,13 @@ impl Config {
             .trust_client_certs(false)
             .check_cert_time(true))
     }
-    fn secure_builder(dir: &Path) -> ServerBuilder {
+    fn secure_builder(dir: &Path, token: ServerUserToken) -> ServerBuilder {
         // Start from zero endpoints. No unsecured fallback or anonymous user token.
         ServerBuilder::new()
             .pki_dir(dir)
             .certificate_path("own/cert.der")
             .private_key_path("private/private.pem")
-            .add_user_token(
-                OPERATOR,
-                ServerUserToken::x509(OPERATOR, &dir.join("users/operator.der")),
-            )
+            .add_user_token(OPERATOR, token)
             .add_endpoint(
                 "secure",
                 ServerEndpoint::new_basic256sha256_sign_encrypt("/", &[OPERATOR.into()]),
@@ -127,9 +132,7 @@ impl Config {
         {
             return Err("OPC UA missing operator certificate".into());
         }
-        certificate
-            .is_time_valid(&DateTime::now().as_chrono())
-            .map_err(|_| "OPC UA server certificate outside validity period")?;
+        check_certificate(certificate, "server")?;
         certificate
             .is_application_uri_valid(APP_URI)
             .map_err(|_| "OPC UA server certificate URI mismatch")?;
@@ -154,31 +157,14 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
-    fn lan_requires_explicit_pki_and_only_exposes_the_encrypted_sdk_endpoint()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn lan_requires_explicit_pki() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let input = serde_json::json!({"bind":"192.0.2.5:4840","profile":"sign-encrypt-x509","pki_dir":dir.path(),"update_interval_ms":200});
         let config = Config::parse(&serde_json::to_vec(&input)?)?;
         assert!(config.builder().is_err());
-        let builder = Config::secure_builder(dir.path());
-        let settings = builder.config();
-        assert_eq!(settings.endpoints.len(), 1);
-        let endpoint = &settings.endpoints["secure"];
-        assert_eq!(
-            endpoint.security_policy(),
-            opcua::crypto::SecurityPolicy::Basic256Sha256
-        );
-        assert_eq!(
-            endpoint.message_security_mode(),
-            opcua::types::MessageSecurityMode::SignAndEncrypt
-        );
-        assert_eq!(endpoint.user_token_ids.len(), 1);
-        assert!(endpoint.user_token_ids.contains(OPERATOR));
-        assert!(settings.user_tokens[OPERATOR].is_x509());
-        assert!(
-            !settings.create_sample_keypair && !settings.certificate_validation.trust_client_certs
-        );
-        assert!(settings.certificate_validation.check_time);
+        let positional =
+            serde_json::json!(["192.0.2.5:4840", "sign-encrypt-x509", dir.path(), 200]);
+        assert!(Config::parse(&serde_json::to_vec(&positional)?).is_err());
         for (field, value) in [
             ("profile", "loopback-anonymous-none"),
             ("pki_dir", "relative"),

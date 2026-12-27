@@ -1,0 +1,6 @@
+{
+  "bind": "192.0.2.5:4840",
+  "profile": "sign-encrypt-x509",
+  "pki_dir": "C:\\iCemLab\\ua",
+  "update_interval_ms": 200
+}

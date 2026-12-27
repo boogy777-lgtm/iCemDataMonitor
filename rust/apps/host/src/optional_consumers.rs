@@ -346,16 +346,14 @@ impl OptionalConsumers {
             .register(id(protocol), owner)
             .map_err(|_| "Consumer registry duplicate or full".to_owned())
     }
+    pub fn record_error(&mut self, protocol: Protocol, error: String) {
+        self.errors[Self::index(protocol)] = Some(error);
+    }
     pub fn request(&mut self, registry: &mut Registry, command: Command) -> Reply {
         let operation = match command {
             Command::Get => true,
             Command::Set { protocol, enabled } => {
-                let result = self.set_enabled(registry, protocol, enabled);
-                let state = self.state(registry, protocol);
-                result.is_ok()
-                    && state.configured
-                    && state.enabled == enabled
-                    && (!enabled || state.running)
+                self.set_enabled(registry, protocol, enabled).is_ok()
             }
         };
         let convert = |state: State| icem_web::protocol_control::Status {
@@ -364,11 +362,15 @@ impl OptionalConsumers {
             running: state.running,
             error: bounded_error(state.error.unwrap_or_default()),
         };
-        Reply {
+        let mut reply = Reply {
             ok: operation,
             mqtt: convert(self.state(registry, Protocol::Mqtt)),
             opcua: convert(self.state(registry, Protocol::OpcUa)),
             opcda: convert(self.state(registry, Protocol::OpcDa)),
-        }
+        };
+        // Validate the same observation returned to the caller. A publisher
+        // can connect or disconnect between two reads of its atomic status.
+        reply.ok = operation && reply.validate(command).is_ok();
+        reply
     }
 }

@@ -1,5 +1,7 @@
 # P7a: read-only OPC UA consumer
 
+[Профили станции, сертификаты, автозапуск и восстановление после сбоя](STATION_RECOVERY.ru.md)
+
 **Текущий статус, 26 октября 2026:** согласованный software scope и N+1 v1.7
 реализованы; [tracker](NPLUS1_TRACKER.ru.md) содержит точные checkpoints.
 Hardware/operator/visual/real SDK/release acceptance и production cutover
@@ -15,7 +17,7 @@ server FreeOpcUa async-opcua 0.19.0. В Host добавлены только opt
 Web, AddIn и frozen INI не менялись. Acquisition остаётся единственным, 200 мс;
 клиентские Read/sampling/subscriptions не имеют доступа к MMF/source.
 
-## Запуск и профиль
+## Запуск с локальным профилем
 
 Из `rust/`, exact Rust 1.99.1:
 
@@ -34,8 +36,7 @@ unknown/duplicate/null/wrong-type fields отклоняются с config exit2 
 `update_interval_ms` — 50..60000. Повторный CLI option отклоняется.
 
 Это явный локальный test/development профиль: anonymous, SecurityPolicy None,
-MessageSecurityMode None. Secure certificate/authentication configuration и remote
-binding не реализованы; удалённый адрес всегда отклоняется. Никаких sample keys
+MessageSecurityMode None. Для сетевого адреса выберите отдельный [профиль X.509](examples/opcua-x509.json). Никаких sample keys
 не генерируется. SDK может создавать собственные default PKI directories; этот
 профиль не использует сертификаты для защиты соединения. Новые license obligations
 MPL-2.0 относятся к SDK: сохранять notices/source obligations при распространении;

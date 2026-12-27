@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 
 pub fn unicast(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => !v4.is_multicast() && !v4.is_broadcast() && v4.octets()[0] != 0,
+        IpAddr::V4(v4) => (1..=223).contains(&v4.octets()[0]),
         IpAddr::V6(v6) => {
             !v6.is_multicast() && !v6.is_unspecified() && v6.to_ipv4_mapped().is_none()
         }
@@ -43,6 +43,7 @@ mod tests {
                 "0.0.0.0:502",
                 "255.255.255.255:502",
                 "224.1.1.1:502",
+                "240.0.0.1:502",
                 "[::]:502",
                 "[ff02::1]:502",
                 "[::ffff:0.0.0.0]:502",

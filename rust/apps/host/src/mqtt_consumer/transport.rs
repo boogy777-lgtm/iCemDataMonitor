@@ -10,16 +10,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Settings {
-    #[default]
-    Tcp,
+    Tcp {},
     Tls {
         ca_file: PathBuf,
         client_cert: Option<PathBuf>,
         client_key: Option<PathBuf>,
     },
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self::Tcp {}
+    }
 }
 
 fn pem(path: &Path) -> Result<Vec<u8>, String> {
@@ -93,6 +98,9 @@ mod tests {
             r#"{"mode":"tls"}"#,
             r#"{"mode":"tls","ca_file":"c","skip_verify":true}"#,
             r#"{"mode":"disabled"}"#,
+            r#"{"mode":"tcp","ca_file":"root.pem"}"#,
+            r#"{"mode":"tcp","client_key":"client.pem"}"#,
+            r#"{"mode":"tcp","unexpected":true}"#,
             "null",
         ] {
             assert!(
@@ -101,6 +109,8 @@ mod tests {
             );
         }
         assert!(matches!(Settings::default().build()?, Transport::Tcp));
+        let plain: Settings = serde_json::from_str(r#"{"mode":"tcp"}"#)?;
+        assert!(matches!(plain.build()?, Transport::Tcp));
         Ok(())
     }
 }

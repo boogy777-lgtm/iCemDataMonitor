@@ -201,8 +201,9 @@ turnkey OPC Setup. Existing OPC registrations on this VM are not modified.
 For normal Host `--autostart`, the bundled `icem-opc-da-sidecar.exe` beside Host
 is the default DA profile when the station's existing `opcda_on=1`. Explicit
 `opcda_on=0` suppresses startup; a supplied `--opc-da-config` selects that profile
-instead. A failed DA startup, bundled or explicit, retains fail-fast behavior and
-prevents Host readiness. Development launches without `--autostart` still need
+instead. A failed bundled DA startup is reported in the log and panel while other
+services continue. An explicit profile still fails Host startup on error.
+See [station startup and profiles](../docs/STATION_RECOVERY.ru.md). Development launches without `--autostart` still need
 `--opc-da-config`. Installation itself does not start the sidecar or register
 COM classes, proxy/stubs, OPCEnum or DCOM permissions.
 Runtime class registration is not persistent discoverability or client acceptance;

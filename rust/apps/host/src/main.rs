@@ -27,6 +27,7 @@ macro_rules! diagnostic {
 mod acquisition;
 #[cfg(windows)]
 mod cli;
+mod config_object;
 mod consumers;
 mod layers;
 mod modbus_consumer;
@@ -35,6 +36,7 @@ mod opc_da_consumer;
 mod opcua_consumer;
 mod optional_consumers;
 mod protocol_plan;
+mod protocol_requests;
 mod station_network;
 mod web_consumer;
 #[cfg(windows)]
@@ -483,6 +485,7 @@ fn run<D: icem_platform_windows::console::Device>(
     let console_requests = web.enable_console_control();
     let layer_requests = web.enable_layer_control();
     let protocol_requests = web.enable_protocol_control();
+    let mut control = protocol_requests::Control::default();
     let log_requests = web.enable_log_control();
     layers::publish_sniffer(&sniffer, &web)?;
     web.observe(&first);
@@ -610,20 +613,19 @@ fn run<D: icem_platform_windows::console::Device>(
             let reply = logs.request(request.command);
             let _ = request.response.send(reply);
         }
-        for request in protocol_requests.try_iter().take(16) {
-            if request.response.is_closed() {
-                continue;
-            }
-            let mut reply = optional.request(&mut consumers, request.command);
-            if options.set_as_default
-                && let Some(plan) = &mut options.protocol_plan
-                && let Err(error) = plan.record(request.command, &mut reply)
-            {
-                logs.record(&error);
+        control.poll(
+            &protocol_requests,
+            &mut optional,
+            &mut consumers,
+            options
+                .protocol_plan
+                .as_mut()
+                .filter(|_| options.set_as_default),
+            |error| {
+                logs.record(error);
                 diagnostic!("{error}");
-            }
-            let _ = request.response.send(reply);
-        }
+            },
+        );
         while let Ok(request) = layer_requests.try_recv() {
             if request.response.is_closed() {
                 continue;

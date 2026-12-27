@@ -61,7 +61,7 @@ impl Config {
     }
     fn parse(bytes: &[u8], base: &Path) -> Result<Self, String> {
         let input: Input =
-            serde_json::from_slice(bytes).map_err(|e| format!("OPC DA config: {e}"))?;
+            crate::config_object::parse(bytes).map_err(|e| format!("OPC DA config: {e}"))?;
         if !(50..=60000).contains(&input.update_interval_ms)
             || !(200..=5000).contains(&input.watchdog_ms)
             || input.sidecar.as_os_str().is_empty()
@@ -86,6 +86,7 @@ mod tests {
         assert!(Config::parse(valid, Path::new(".")).is_ok());
         for invalid in [
             br#"{}"#.as_slice(),
+            br#"["sidecar.exe",200,1000]"#,
             br#"{"sidecar":"","update_interval_ms":200,"watchdog_ms":1000}"#,
             br#"{"sidecar":"x","update_interval_ms":200,"watchdog_ms":0}"#,
             br#"{"sidecar":"x","update_interval_ms":200,"watchdog_ms":1000,"extra":1}"#,

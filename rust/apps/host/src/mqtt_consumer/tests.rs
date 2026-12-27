@@ -404,3 +404,72 @@ fn registry_offline_mqtt_does_not_stop_real_acquisition_or_modbus() -> TestResul
     acquisition.stop(Duration::from_secs(1))?;
     Ok(())
 }
+
+#[test]
+fn startup_preference_waits_for_connack_and_off_cancels_pending_enable() -> TestResult {
+    use crate::{
+        consumers::Registry, optional_consumers::OptionalConsumers, protocol_plan::Plan,
+        protocol_requests::Control,
+    };
+    use icem_web::protocol_control::{Command, Protocol, ProtocolRequest};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("startup.json");
+    std::fs::write(&path, br#"{"mqtt":false,"opcua":false,"opcda":false}"#)?;
+    let mut plan = Plan::load(path.clone())?;
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let (_, reader) = latest_snapshot();
+    let mut owners =
+        OptionalConsumers::new(Some(config(listener.local_addr()?, 0)), None, None, reader);
+    let mut registry = Registry::new();
+    let mut control = Control::default();
+    let (sender, requests) = mpsc::sync_channel(16);
+    let submit = |enabled| {
+        let (response, wait) = tokio::sync::oneshot::channel();
+        sender
+            .send(ProtocolRequest {
+                command: Command::Set {
+                    protocol: Protocol::Mqtt,
+                    enabled,
+                },
+                response,
+            })
+            .unwrap();
+        wait
+    };
+    let mut poll = || {
+        control.poll(
+            &requests,
+            &mut owners,
+            &mut registry,
+            Some(&mut plan),
+            |e| panic!("{e}"),
+        );
+    };
+    let saved = || Plan::load(path.clone()).unwrap().allows(Protocol::Mqtt);
+    let mut starting = submit(true);
+    poll();
+    assert!(matches!(
+        starting.try_recv(),
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    assert!(!saved());
+    // Delay the broker's reply until after the first Host control poll.
+    let stream = accept(&listener);
+    wait_for(|| {
+        poll();
+        saved()
+    });
+    let started = starting.try_recv()?;
+    assert!(started.ok && started.mqtt.running);
+    let mut stopping = submit(false);
+    poll();
+    assert!(stopping.try_recv()?.ok && !saved());
+    drop(stream);
+    let mut cancelled = submit(true);
+    let mut stop = submit(false);
+    poll();
+    assert!(!cancelled.try_recv()?.ok);
+    assert!(stop.try_recv()?.ok);
+    assert!(!saved());
+    Ok(())
+}

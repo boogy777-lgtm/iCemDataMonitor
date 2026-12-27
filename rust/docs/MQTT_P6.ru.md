@@ -1,5 +1,7 @@
 # P6: MQTT state publisher
 
+[Профили станции, сертификаты, автозапуск и восстановление после сбоя](STATION_RECOVERY.ru.md)
+
 **Текущий статус, 26 октября 2026:** согласованный software scope и N+1 v1.7
 реализованы; [tracker](NPLUS1_TRACKER.ru.md) содержит точные checkpoints.
 Hardware/operator/visual/real SDK/release acceptance и production cutover
@@ -25,7 +27,7 @@ mosquitto_sub -h 127.0.0.1 -p 1883 -t icem/station-1/state -q 1
 
 [Пример config](examples/mqtt.json) — отдельный JSON, максимум 16 KiB. Все семь полей обязательны; unknown/duplicate/null/wrong-type fields отклоняются до начала acquisition/listeners с обычным config exit 2. `broker` — numeric unicast IPv4/IPv6 socket с ненулевым port, без DNS/URL. `client_id`: 1..128 UTF-8 bytes без controls. `topic`: 1..1024 UTF-8 bytes без controls, `+`, `#`. `qos`: 0, 1 или 2. `retain`: bool. `publish_interval_ms` и `reconnect_delay_ms`: 50..60000. Publication frequency не меняет частоту acquisition.
 
-Первый scope — MQTT 3.1.1 plain TCP с anonymous broker. TLS, credentials, WebSocket/proxy, subscriptions и command path не реализованы. Размещайте broker в подходящей доверенной сети; удалённый DNS или transport configuration не принимается молча.
+Базовый профиль MQTT 3.1.1 использует TCP. Параметр `transport` добавляет [TLS или mTLS](examples/mqtt-mtls.json). Подписки и команды управления отсутствуют.
 
 ## Schema `icem.mqtt.state.v1`
 

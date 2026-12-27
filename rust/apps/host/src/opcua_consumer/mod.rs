@@ -1,6 +1,9 @@
 //! Independent read-only OPC UA SDK owner. No MMF/source capability.
 mod config;
+#[cfg(test)]
+mod identity_test;
 mod model;
+mod operator;
 use crate::consumers::{Lifecycle, Status};
 pub use config::Config;
 use icem_core::publication::SnapshotReader;
@@ -117,15 +120,16 @@ pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
         worker: Some(worker),
         waited: false,
     };
-    if ready.recv_timeout(Duration::from_secs(10)).is_err() {
-        let error = owner
-            .done
-            .try_recv()
-            .ok()
-            .and_then(Result::err)
-            .unwrap_or_else(|| "OPC UA startup deadline".into());
-        let _ = owner.stop(Instant::now() + Duration::from_secs(1));
-        return Err(error);
+    if let Err(failure) = ready.recv_timeout(Duration::from_secs(10)) {
+        // On failed startup the ready sender drops before the worker hands
+        // its error to done. Wait once, bounded, and join via the normal stop.
+        let stop = owner.stop(Instant::now() + Duration::from_secs(1));
+        return Err(match failure {
+            mpsc::RecvTimeoutError::Disconnected => stop
+                .err()
+                .unwrap_or_else(|| "OPC UA stopped before ready".into()),
+            mpsc::RecvTimeoutError::Timeout => "OPC UA startup deadline".into(),
+        });
     }
     Ok(owner)
 }

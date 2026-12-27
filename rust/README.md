@@ -1,5 +1,7 @@
 # iCem Data Monitor — Rust workspace
 
+[Профили станции, сертификаты, автозапуск и восстановление после сбоя](docs/STATION_RECOVERY.ru.md)
+
 Текущий application workspace: Rust Host, GPUI Shell и независимый Rust emulator.
 Согласованный software scope и N+1 v1.7 реализованы; Windows final-head CI,
 real SDK/AddIn, hardware/operator/visual acceptance и production cutover —

@@ -59,6 +59,7 @@ pub fn replace_staged_file(source: &File, target: &std::ffi::OsStr) -> io::Resul
     if !matches!(components.next(), Some(Component::Normal(name)) if name == target)
         || components.next().is_some()
         || target.to_string_lossy().contains(':')
+        || target.to_string_lossy().ends_with(['.', ' '])
     {
         return Err(denied("replacement target must be one filename"));
     }
