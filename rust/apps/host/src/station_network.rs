@@ -1,5 +1,33 @@
-//! Station Modbus follows the original IPAddress.Any listener. Diagnostics stay local by default.
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+//! Station listeners. Diagnostics and explicit profiles keep their original binding.
+use socket2::{Domain, Protocol, Socket, Type};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
+
+/// Discovery advertises the machine name. A client may try its AAAA record
+/// first, and exhaust its connect budget before trying the IPv4 address.
+/// Use one listener so both families share the SDK session limits and lifetime.
+pub fn opcua(port: u16) -> io::Result<TcpListener> {
+    let v4 = || TcpListener::bind((Ipv4Addr::UNSPECIFIED, port));
+    let dual = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP)).and_then(|socket| {
+        socket.set_only_v6(false)?;
+        Ok(socket)
+    });
+    let Ok(socket) = dual else {
+        // IPv6 or IPv4-mapped sockets are not supported on this system.
+        return v4();
+    };
+    let address = SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
+    if let Err(error) = socket.bind(&address.into()) {
+        // A disabled IPv6 stack can still allow socket creation. Never
+        // hide a port collision or an access error behind another listener.
+        if error.kind() == io::ErrorKind::AddrNotAvailable {
+            return v4();
+        }
+        return Err(error);
+    }
+    socket.listen(128)?;
+    Ok(socket.into())
+}
 
 pub fn unicast(ip: IpAddr) -> bool {
     match ip {
@@ -32,6 +60,29 @@ pub fn modbus(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn station_ua_accepts_both_families_on_one_port_when_available() -> io::Result<()> {
+        use std::{net::TcpStream, time::Duration};
+        let listener = opcua(0)?;
+        let local = listener.local_addr()?;
+        assert!(local.ip().is_unspecified());
+        let connect = |ip| {
+            let client = TcpStream::connect_timeout(
+                &SocketAddr::new(ip, local.port()),
+                Duration::from_secs(2),
+            )?;
+            let (peer, _) = listener.accept()?;
+            assert_eq!(peer.peer_addr()?.port(), client.local_addr()?.port());
+            Ok::<_, io::Error>(())
+        };
+        connect(Ipv4Addr::LOCALHOST.into())?;
+        if TcpListener::bind((Ipv6Addr::LOCALHOST, 0)).is_ok() {
+            assert!(local.is_ipv6());
+            connect(Ipv6Addr::LOCALHOST.into())?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn stations_listen_on_all_ipv4_interfaces_without_an_address() -> Result<(), String> {

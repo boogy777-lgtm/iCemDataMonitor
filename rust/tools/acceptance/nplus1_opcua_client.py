@@ -177,7 +177,15 @@ async def verify_station(writer):
                and any(t.TokenType == ua.UserTokenType.Anonymous for t in e.UserIdentityTokens)]
     if len(matches) != 1:
         raise RuntimeError(f'No unique station Anonymous/None endpoint for {endpoint}: {discovery}')
-    async with Client(matches[0].EndpointUrl, timeout=4) as client:
+    # Use the discovered name without substituting a numeric address, even on
+    # runners where IPv6 is preferred. Keep only the address families in logs.
+    addresses = await asyncio.get_running_loop().getaddrinfo(host, 4840, type=socket.SOCK_STREAM)
+    families = [socket.AddressFamily(row[0]).name for row in addresses]
+    print('Station address families', families, flush=True)
+    async with Client(matches[0].EndpointUrl, timeout=10) as client:
+        connection = client.uaclient.protocol.transport.get_extra_info('socket')
+        connected = socket.AddressFamily(connection.family).name
+        print('Station connected via', connected, flush=True)
         ns = await client.get_namespace_index('urn:icem:bus:v1')
         folder = client.get_node(ua.NodeId('Bus', ns))
         generation = client.get_node(ua.NodeId('capture_generation', ns))
@@ -234,6 +242,7 @@ async def verify_station(writer):
         if await value.read_value() != 2.0:
             raise RuntimeError('New MMF generation did not restore COM var6')
         return dict(endpoint=matches[0].EndpointUrl, anonymous=True, security='None',
+                    address_families=families, connected_via=connected,
                     browse_count=len(children), subscription=[1.0, 2.0], temporary_write=99.0,
                     retained_quality=held.StatusCode.name, metadata_read_only=True,
                     restored=2.0, generation_before=before, generation_after=after)
@@ -278,7 +287,7 @@ async def run_station(a, root, log):
     try:
         await writer(None, 'READY')
         host = await asyncio.create_subprocess_exec(
-            *command, '--duration-ms', '25000', cwd=root, env=env,
+            *command, '--duration-ms', '35000', cwd=root, env=env,
             stdout=asyncio.subprocess.PIPE, stderr=subprocess.STDOUT)
         while line := await host.stdout.readline():
             log.write(line)
@@ -290,7 +299,7 @@ async def run_station(a, root, log):
             with socket.socket() as sock:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
                 sock.bind(('0.0.0.0', port))  # Fails if a station TCP listener is active.
-        checks = await asyncio.wait_for(verify_station(writer), 18)
+        checks = await asyncio.wait_for(verify_station(writer), 28)
         # BusProducer deliberately does not Flush. Compare another mapped view
         # while it is alive instead of depending on file-cache writeback.
         expected = bytearray(pathlib.Path(a.fixture).read_bytes())

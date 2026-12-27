@@ -138,7 +138,11 @@ def main():
         print(json.dumps(result), flush=True)
         if result['result'] != 'PASS':
             for path in sorted(evidence.glob('*.log')):
-                print(f'--- {path.name} (last 12000 characters) ---\n' + path.read_text(errors='replace')[-12000:])
+                # Rust emits UTF-8. A Windows console code page may otherwise
+                # mask the original failure when printing a localized log.
+                tail = path.read_text(encoding='utf-8', errors='replace')[-12000:]
+                escaped = tail.encode('ascii', errors='backslashreplace').decode('ascii')
+                print(f'--- {path.name} (last 12000 characters) ---\n' + escaped)
 
 
 if __name__ == '__main__':

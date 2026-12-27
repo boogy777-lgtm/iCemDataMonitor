@@ -27,8 +27,12 @@ pub struct Server {
 }
 pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
     // Binding is real and synchronous: occupied port fails before registration.
-    let listener =
-        std::net::TcpListener::bind(config.bind).map_err(|e| format!("OPC UA bind: {e}"))?;
+    let listener = if config.is_station() && config.bind.ip().is_unspecified() {
+        crate::station_network::opcua(config.bind.port())
+    } else {
+        std::net::TcpListener::bind(config.bind)
+    }
+    .map_err(|e| format!("OPC UA bind: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let alive = Arc::new(AtomicBool::new(true));

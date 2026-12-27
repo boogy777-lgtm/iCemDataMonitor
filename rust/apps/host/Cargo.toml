@@ -20,6 +20,7 @@ serde_json = "1"
 serde = { version = "1", features = ["derive"] }
 rumqttc = { version = "=0.25.1", default-features = false, features = ["use-rustls-no-provider"] }
 rustls = { version = "=0.23.46", default-features = false, features = ["std", "ring", "tls12"] }
+socket2 = { version = "=0.6.5", default-features = false }
 tempfile = "=3.27.0"
 tokio = { version = "1", features = ["rt", "time", "macros"] }
 icem-logging = { path = "../../crates/icem-logging" }
