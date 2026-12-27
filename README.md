@@ -33,7 +33,7 @@ Legacy .NET assemblies остаются reference/build compatibility surface;
 - GPUI Shell и emulator UI; отдельные tray/lifecycle, managed logs, CLI.
 - Независимый emulator: DFB, COM FLECS, LAN ACE/Npcap, каталоги, units/overrides,
   selftest, LAN diagnostic и stdin/control pipe.
-- Необязательные MQTT, read-only OPC UA и OPC DA sidecar над общей публикацией.
+- OPC UA с анонимным доступом для новой станции. MQTT и OPC DA включаются оператором.
 - Inno Setup для Windows x64, приложения Rust, обязательный оригинальный net48 AddIn,
   Burservis branding, repair/upgrade/uninstall и сохранение пользовательских данных.
 
@@ -109,11 +109,17 @@ Host читает `config.ini` один раз при старте; сущест
 COM/LAN по умолчанию выключены. Npcap нужен для LAN capture/emission, com0com —
 для виртуального COM-стенда. Реальные COM-порты используют физическое соединение.
 
-В режиме станции Modbus TCP слушает все IPv4-интерфейсы на порту
+При первом запуске новой станции работает только OPC UA. Подключайтесь к
+`opc.tcp://ИМЯ-СТАНЦИИ:4840/` с настройками Anonymous и None. Любой клиент
+с доступом к порту может читать значения, подписываться на изменения и временно
+записывать значения тегов. Новое чтение MMF восстанавливает исходные значения.
+Панель Shell работает через локальный канал Windows и запоминает выбор оператора.
+
+При включении Modbus TCP слушает все IPv4-интерфейсы на порту
 `modbus_port` (по умолчанию 502). Host не отбирает клиентов по IP.
 Записи в зеркало активной зоны заменяются при следующем свежем скане MMF.
 [Настройки сети и протоколов](rust/docs/STATION_RECOVERY.ru.md).
-Web по умолчанию слушает 127.0.0.1:8090. Acquisition 200 мс не заменяет
+Web по умолчанию выключен. При включении слушает 127.0.0.1:8090. Acquisition 200 мс не заменяет
 `modbus_tick_ms` (по умолчанию 500 мс) и не обещает end-to-end latency 200 мс.
 [Конфигурация](docs/config.md), [установка](docs/install.md), [разработка](docs/development.md).
 

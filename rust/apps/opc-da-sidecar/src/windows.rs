@@ -421,12 +421,12 @@ fn registration(remove: bool) -> std::result::Result<(), String> {
         for (key, value) in [
             (
                 format!("{root}\\CLSID\\{CLSID}"),
-                "iCem Rust read-only DA synchronous profile",
+                "iCem Rust DA synchronous mirror",
             ),
             (format!("{root}\\CLSID\\{CLSID}\\ProgID"), PROG_ID),
             (
                 format!("{root}\\{PROG_ID}"),
-                "iCem Rust read-only DA synchronous profile",
+                "iCem Rust DA synchronous mirror",
             ),
             (format!("{root}\\{PROG_ID}\\CLSID"), CLSID),
         ] {

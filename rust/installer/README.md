@@ -38,6 +38,12 @@ For unattended installation use the following command.
 | Module | `<ICEMDIR>\Bin\Modules\Burservis.iCem.DataMonitor.dll`. Provenance stays in `addin` beside Host. |
 | Optional tasks | Desktop shortcut opens Shell. The installing user's Run entry starts Host with `--autostart`. Both default off. The emulator always starts separately. |
 
+On a fresh station only OPC UA starts. Connect to `opc.tcp://HOSTNAME:4840/`
+using Anonymous and None. Every client that can reach the station can read
+and temporarily write Bus variables. The next fresh MMF capture restores values.
+The native panel uses the local Windows pipe even with Web off. Use the panel
+to enable Modbus, DA, MQTT, Web or passive capture. Web changes apply after restart.
+
 With Modbus enabled, Host listens on all station IPv4 interfaces on the
 configured port (default 502). Setup requires no IP address. Host does not filter
 clients by IP. LAN and local clients have the same FC03/04/06/16 contract.
@@ -45,6 +51,11 @@ Writes affect the shared register mirror only. Each fresh tick restores active
 zones. Inactive and reserve registers retain their values. Verify station firewall
 and network policy separately. Setup never changes firewall rules, installs OPC
 Core Components or configures DCOM. See [station profiles](../docs/STATION_RECOVERY.ru.md).
+
+Setup maps the x64 OPC DA ProgID `iCem.Rust.ReadOnlyDA.1` to the sidecar CLSID
+for clients of the running server. It skips an existing foreign identity and
+logs the conflict. It does not configure COM autoactivation, OPCEnum or DCOM.
+The original ProgID remains compatible with existing clients.
 
 Setup blocks both registered Data Monitor MSI families and an existing unowned
 AddIn. Back up station data and remove any previous MSI through Installed apps

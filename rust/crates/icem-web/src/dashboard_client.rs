@@ -64,7 +64,7 @@ pub async fn read(
 #[cfg(windows)]
 pub async fn read_pipe(pipe: &str, selected: &crate::shell::Selection) -> Result<Read, String> {
     read_with(selected, async |path| {
-        crate::desktop_endpoint::get(pipe, path, MAX_RESPONSE).await
+        crate::desktop_endpoint::pipe_get(pipe, path, MAX_RESPONSE).await
     })
     .await
 }

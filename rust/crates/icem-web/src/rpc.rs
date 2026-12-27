@@ -63,7 +63,7 @@ impl TelemetryService for Rpc {
                 sniffer_available: layers
                     .sniffer
                     .as_ref()
-                    .is_some_and(|s| s.available || !s.enabled),
+                    .is_some_and(|s| s.available || (!s.enabled && s.state == "PAUSED")),
                 last_error: if layers.last_error.is_empty() {
                     layers
                         .sniffer

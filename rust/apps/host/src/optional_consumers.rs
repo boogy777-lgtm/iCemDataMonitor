@@ -115,6 +115,39 @@ mod tests {
     }
 
     #[test]
+    fn busy_station_endpoint_is_reported_without_disabling_manual_retry()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let occupied = TcpListener::bind("0.0.0.0:0")?;
+        let port = occupied.local_addr()?.port();
+        let (_, reader) = icem_core::publication::latest_snapshot();
+        let mut optional = OptionalConsumers::new(
+            Some(mqtt_consumer::Config::station()),
+            Some(opcua_consumer::Config::station(port)),
+            None,
+            reader,
+        );
+        let mut registry = Registry::new();
+        let warning = optional.start_configured(&mut registry, |p| p == Protocol::OpcUa)?;
+        assert!(warning.is_some_and(|s| s.contains("OPC UA bind")));
+        let status = optional.request(&mut registry, Command::Get);
+        assert!(status.opcua.configured && !status.opcua.enabled && !status.opcua.error.is_empty());
+        assert!(status.mqtt.configured && !status.mqtt.enabled);
+        drop(occupied);
+        for enabled in [true, false] {
+            let state = optional.request(
+                &mut registry,
+                Command::Set {
+                    protocol: Protocol::OpcUa,
+                    enabled,
+                },
+            );
+            assert!(state.ok && state.opcua.error.is_empty());
+            assert_eq!(state.opcua.running, enabled);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn actual_opcua_owner_starts_stops_and_absent_da_is_rejected()
     -> Result<(), Box<dyn std::error::Error>> {
         let listener = TcpListener::bind("127.0.0.1:0")?;

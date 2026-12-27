@@ -27,6 +27,38 @@ $LegacyNetworkFile = Join-Path $App 'station-network.ini'
 $Uninstall = Join-Path $App 'unins000.exe'
 $Registration = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\iCemTest.$($Id)_is1"
 
+# Verify the release constants, but create and inspect only the synthetic pair.
+$Codec = [IO.File]::ReadAllText((Join-Path $Root 'crates/icem-opc-da-codec/src/lib.rs'))
+$Inno = [IO.File]::ReadAllText((Join-Path $Root 'installer/Setup.iss'))
+foreach ($Entry in @{ PROG_ID = 'DaProgId'; CLSID = 'DaClassId' }.GetEnumerator()) {
+    if ($Codec -cnotmatch ('pub const ' + $Entry.Key + ': &str = "([^"]+)";') -or
+        -not $Inno.Contains(('#define {0} "{1}"' -f $Entry.Value, $Matches[1]))) {
+        throw "OPC DA identifier mismatch for $($Entry.Key)"
+    }
+}
+
+$ProgId = "iCem.$Id"
+$Clsid = ([guid]$Id).ToString('B')
+$ProgKey = "SOFTWARE\Classes\$ProgId"
+$ClassKey = "SOFTWARE\Classes\CLSID\$Clsid"
+$Machine = [Microsoft.Win32.Registry]::LocalMachine
+foreach ($Key in $ProgKey, $ClassKey) {
+    if (Test-Path -LiteralPath "HKLM:\$Key") { throw "Synthetic key already exists $Key" }
+}
+
+function Assert-DaIdentity {
+    foreach ($Key in $ProgKey, $ClassKey) {
+        if ([Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\$Key", 'iCemInstaller', '') -cne "iCemTest.$Id") {
+            throw "Missing Inno owner at $Key"
+        }
+    }
+    if ([Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\$ProgKey\CLSID", '', '') -ine $Clsid -or
+        [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\$ClassKey\ProgID", '', '') -cne $ProgId -or
+        (Test-Path -LiteralPath "HKLM:\$ClassKey\LocalServer32")) {
+        throw 'Incorrect DA mapping or unintended COM activation'
+    }
+}
+
 function New-TestInstaller([string] $Version) {
     $Archive = New-WindowsArchive -RepositoryRoot $Fixture.repo -BinaryDirectory $Fixture.bins `
         -AddinDirectory $Fixture.addin -OutputDirectory $Output -Version $Version -Commit ('1' * 40) `
@@ -77,6 +109,7 @@ function Assert-NoInstallation {
 }
 
 function Assert-Installed($Expected, [switch] $WithLegacyFile) {
+    Assert-DaIdentity
     $Entry = Get-ItemProperty -LiteralPath $Registration
     if ($Entry.DisplayVersion -cne $Expected.manifest.artifact_version -or
         -not (Test-Path -LiteralPath $Uninstall -PathType Leaf)) { throw 'Incorrect Inno registration' }
@@ -122,6 +155,7 @@ try {
     Assert-Installed $First
     [IO.File]::WriteAllText((Join-Path $App 'README-Windows.txt'), 'corrupt')
     Remove-Item -LiteralPath (Join-Path $App 'icem-host-dev.exe')
+    $Machine.DeleteSubKey("$ClassKey\ProgID")
     Invoke-Inno $First.setup 'repair'
     Assert-Installed $First
     # Previous development builds could leave a file with this name.
@@ -133,6 +167,9 @@ try {
     Assert-Installed $Next -WithLegacyFile
 
     Invoke-Inno $Uninstall 'uninstall'
+    if ((Test-Path -LiteralPath "HKLM:\$ProgKey") -or (Test-Path -LiteralPath "HKLM:\$ClassKey")) {
+        throw 'Uninstall left the owned OPC DA identity'
+    }
     Assert-Unchanged $LegacyNetworkFile 'unmanaged settings'
     Assert-Unchanged $Config 'operator configuration'
     Assert-Unchanged $Foreign 'other module'
@@ -141,8 +178,28 @@ try {
         @(Get-ChildItem -LiteralPath $Modules -File -Force -Recurse).Count -ne 1) {
         throw 'Uninstall left installer-owned files or registration'
     }
+    # Do not claim a foreign identity or install only the other half of the pair.
+    $OtherId = [guid]::NewGuid().ToString('B')
+    $Mapping = "HKEY_LOCAL_MACHINE\$ProgKey\CLSID"
+    [Microsoft.Win32.Registry]::SetValue($Mapping, '', $OtherId)
+    Invoke-Inno $Next.setup 'skip-unowned-da' $Paths
+    if ((Test-Path -LiteralPath "HKLM:\$ClassKey") -or
+        [Microsoft.Win32.Registry]::GetValue($Mapping, '', '') -cne $OtherId -or
+        [Microsoft.Win32.Registry]::GetValue("HKEY_LOCAL_MACHINE\$ProgKey", 'iCemInstaller', 'absent') -cne 'absent') {
+        throw 'Setup claimed an unowned DA identity'
+    }
+    $Machine.DeleteSubKeyTree($ProgKey)
+    Invoke-Inno $Next.setup 'repair-da'
+    Assert-Installed $Next -WithLegacyFile
+    [Microsoft.Win32.Registry]::SetValue($Mapping, '', $OtherId)
+    Invoke-Inno $Uninstall 'uninstall-da-reassigned'
+    if ((Test-Path -LiteralPath "HKLM:\$ClassKey") -or
+        [Microsoft.Win32.Registry]::GetValue($Mapping, '', '') -cne $OtherId) {
+        throw 'Uninstall changed a reassigned DA identity or retained the owned one'
+    }
     Write-Host 'PASS Inno fixture install, repair, upgrade, rejection and uninstall. User data preserved.'
 } finally {
     if (Test-Path -LiteralPath $Uninstall -PathType Leaf) { Invoke-Inno $Uninstall 'cleanup' }
+    foreach ($Key in $ProgKey, $ClassKey) { $Machine.DeleteSubKeyTree($Key, $false) }
     if (Test-Path -LiteralPath $Work) { Remove-Item -LiteralPath $Work -Recurse -Force }
 }

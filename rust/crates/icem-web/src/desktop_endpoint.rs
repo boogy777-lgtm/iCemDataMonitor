@@ -99,11 +99,11 @@ pub(crate) fn router(state: WebState) -> Router {
 
 #[cfg(windows)]
 pub async fn request(pipe: &str) -> Result<SocketAddr, String> {
-    decode(&get(pipe, PATH, 1024).await?)
+    decode(&pipe_get(pipe, PATH, 1024).await?)
 }
 
 #[cfg(windows)]
-pub(crate) async fn get(
+pub(crate) async fn pipe_get(
     pipe: &str,
     path: &str,
     limit: usize,

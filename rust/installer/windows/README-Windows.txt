@@ -9,6 +9,15 @@ Station data: %ProgramData%\Halliburton\iCem\DataMonitoring
 AddIn: selected iCem folder\Bin\Modules\Burservis.iCem.DataMonitor.dll
 Remove any previous Data Monitor MSI before installing this version.
 
+On a new station only OPC UA starts. Use opc.tcp://HOSTNAME:4840/ with
+Anonymous and None. Any reachable client can read, subscribe and temporarily
+write typed values under Objects / Bus / varN without authentication or encryption.
+New successful MMF captures restore values. The station does not write to MMF.
+Enable other protocols in Shell. When saving is enabled, Host keeps UA, DA and
+MQTT choices in config.protocols.json beside config.ini. Existing INI files are
+preserved on install. MQTT publishes to a local broker on 1883, topic icem/state.
+Web changes take effect after Host restart. No client IP list is required.
+
 When modbus_on=1, Host listens on all station IPv4 interfaces using
 modbus_port from config.ini (default 502). No IP setup or client list is
 required. Firewall rules stay unchanged. Local and external clients can
@@ -18,7 +27,7 @@ Inactive zones and spare registers can retain values. No write reaches MMF.
 
 Optional PowerShell 7.4+ launchers:
   .\Start-Host.ps1   (optional: -StationConfig 'C:\path\to\config.ini')
-  .\Start-Shell.ps1 -WebPort 8090
+  .\Start-Shell.ps1
   .\Start-Emulator.ps1
 
 Open the desktop shortcut or icem-shell-dev.exe. Shell starts an absent Host
@@ -26,7 +35,7 @@ once and waits up to 30 seconds. Existing Host is reused. Missing config.ini is
 created with standard defaults; legacy station.ini is copied without deletion.
 Invalid existing configuration is preserved and reported; correct it before
 restarting. Repair restores program files and preserves your settings.
-Shell reads the configured web_port unless explicitly overridden. The original AddIn owns Data.dat in the iCem process.
+Shell uses the local Windows pipe independently of Web. The original AddIn owns Data.dat in the iCem process.
 The emulator remains independent and fresh COM/LAN streams default OFF.
 No live config, Data.dat or proprietary SDK DLL is shipped.
 
@@ -44,11 +53,9 @@ Hardware, MMF/ACL, Explorer/GPU/DPI/IME, visual and production cutover acceptanc
 remain separate gates.
 
 
-OPC DA synchronous read profile: icem-opc-da-sidecar.exe is included beside Host.
-Normal --autostart tries it when the existing station opcda_on=1; explicit 0
-suppresses startup. --opc-da-config FILE selects an explicit profile. Development
-launches without --autostart still require that option. An unavailable bundled sidecar is reported in
-the log and panel. An explicit DA profile still fails Host startup on error. Installation does not register COM
-classes, OPC Foundation proxy/stubs, OPCEnum or DCOM permissions. Runtime class
-registration is not persistent discoverability; Windows COM/client acceptance
-remains open and this is a development profile.
+OPC DA is off by default. When enabled Host starts icem-opc-da-sidecar.exe.
+DA2 supports known ItemIDs, callbacks and synchronous writes to the DA mirror.
+Inno maps the existing iCem.Rust.ReadOnlyDA.1 ProgID to the x64 CLSID for
+clients of the running server. A conflicting third-party identity is preserved.
+No server-side Browse or asynchronous writes. OPC Foundation proxy/stubs,
+OPCEnum and DCOM permissions remain separate Windows prerequisites.

@@ -3,8 +3,13 @@
   ; Keep the key short enough that Setup does not hash its suffix.
   #define ProductId "iCemTest." + FixtureId
   #define StationDir "{app}\StationData"
+  #define DaProgId "iCem." + FixtureId
+  #define DaClassId "{" + Copy(FixtureId, 1, 8) + "-" + Copy(FixtureId, 9, 4) + "-" + Copy(FixtureId, 13, 4) + "-" + Copy(FixtureId, 17, 4) + "-" + Copy(FixtureId, 21, 12) + "}"
 #else
   #define ProductId "Burservis.iCemDataMonitor.Rust"
+  ; Test-WindowsInno checks these against icem-opc-da-codec.
+  #define DaProgId "iCem.Rust.ReadOnlyDA.1"
+  #define DaClassId "{C69B6B01-878C-4927-8CC0-C6BA26C4B71A}"
   #define StationDir "{commonappdata}\Halliburton\iCem\DataMonitoring"
 #endif
 #define AddIn "Burservis.iCem.DataMonitor.dll"
@@ -73,11 +78,72 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueName: "iCemDataMonitorHost"; Tasks: not autostart; Check: OwnsRunValue; Flags: deletevalue
 #endif
 
+; Identity only. Class activation remains under the running Host's control.
+; Uninstall checks the owner and each current value before cleanup.
+[Registry]
+Root: HKLM64; Subkey: "Software\Classes\{#DaProgId}"; ValueType: string; ValueName: "iCemInstaller"; ValueData: "{#ProductId}"; Check: InstallDaIdentity; Flags: createvalueifdoesntexist
+Root: HKLM64; Subkey: "Software\Classes\CLSID\{code:DaGuid}"; ValueType: string; ValueName: "iCemInstaller"; ValueData: "{#ProductId}"; Check: InstallDaIdentity; Flags: createvalueifdoesntexist
+Root: HKLM64; Subkey: "Software\Classes\{#DaProgId}\CLSID"; ValueType: string; ValueName: ""; ValueData: "{code:DaGuid}"; Check: InstallDaIdentity; Flags: createvalueifdoesntexist
+Root: HKLM64; Subkey: "Software\Classes\CLSID\{code:DaGuid}\ProgID"; ValueType: string; ValueName: ""; ValueData: "{#DaProgId}"; Check: InstallDaIdentity; Flags: createvalueifdoesntexist
+
 [Code]
 const
+  DaProgKey = 'Software\Classes\{#DaProgId}';
+  DaClassKey = 'Software\Classes\CLSID\{#DaClassId}';
   UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#ProductId}_is1';
 var
   VendorPage: TInputDirWizardPage;
+  DaAvailable: Boolean;
+
+function DaGuid(Param: String): String;
+begin
+  Result := '{#DaClassId}';
+end;
+
+function OwnsDaKey(const Key: String): Boolean;
+var
+  Owner: String;
+begin
+  Result := RegQueryStringValue(HKLM64, Key, 'iCemInstaller', Owner) and
+            (Owner = '{#ProductId}');
+end;
+
+function CanMapDa(const Key, Child, Expected: String): Boolean;
+var
+  Value: String;
+begin
+  Result := not RegKeyExists(HKLM64, Key) or
+    (OwnsDaKey(Key) and
+      (not RegValueExists(HKLM64, Key + Child, '') or
+        (RegQueryStringValue(HKLM64, Key + Child, '', Value) and
+          (CompareText(Value, Expected) = 0))));
+end;
+
+function InstallDaIdentity: Boolean;
+begin
+  Result := DaAvailable;
+end;
+
+procedure RemoveDaMapping(const Key, Child, Expected: String);
+var
+  Value: String;
+begin
+  if not OwnsDaKey(Key) then exit;
+  if RegQueryStringValue(HKLM64, Key + Child, '', Value) and
+     (CompareText(Value, Expected) = 0) then
+    RegDeleteValue(HKLM64, Key + Child, '');
+  RegDeleteKeyIfEmpty(HKLM64, Key + Child);
+  RegDeleteValue(HKLM64, Key, 'iCemInstaller');
+  RegDeleteKeyIfEmpty(HKLM64, Key);
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then begin
+    RemoveDaMapping(DaProgKey, '\CLSID', '{#DaClassId}');
+    RemoveDaMapping(DaClassKey, '\ProgID', '{#DaProgId}');
+  end;
+end;
 
 function GetIcemDir(Param: String): String;
 begin
@@ -133,6 +199,10 @@ var
 begin
   Result := '';
   App := RemoveBackslashUnlessRoot(WizardDirValue);
+  DaAvailable := CanMapDa(DaProgKey, '\CLSID', '{#DaClassId}') and
+                 CanMapDa(DaClassKey, '\ProgID', '{#DaProgId}');
+  if not DaAvailable then
+    Log('OPC DA identity conflict. Keeping existing registry entries.');
   if PreviousMsi then begin
     Result := CustomMessage('PreviousMsi');
   end else if RegKeyExists(HKLM64, UninstallKey) then begin

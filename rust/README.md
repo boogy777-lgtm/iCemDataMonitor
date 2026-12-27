@@ -2,6 +2,10 @@
 
 [Профили станции, сертификаты, автозапуск и восстановление после сбоя](docs/STATION_RECOVERY.ru.md)
 
+После первого запуска новой станции работает только OPC UA.
+Для клиента укажите `opc.tcp://ИМЯ-СТАНЦИИ:4840/`, Anonymous, None.
+Остальные службы включаются в Shell.
+
 Текущий application workspace: Rust Host, GPUI Shell и независимый Rust emulator.
 Согласованный software scope и N+1 v1.7 реализованы; Windows final-head CI,
 real SDK/AddIn, hardware/operator/visual acceptance и production cutover —
