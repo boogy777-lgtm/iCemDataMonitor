@@ -1,4 +1,4 @@
-//! Opt-in Host startup preferences. The strict legacy INI is never extended.
+//! Host startup preferences for the packaged station and explicit profiles. The strict legacy INI is never extended.
 use icem_web::protocol_control::{Command, MAX_ERROR_BYTES, Protocol, Reply};
 use serde::{Deserialize, Serialize};
 use std::fs::File;
@@ -26,6 +26,7 @@ impl Flags {
 pub struct Plan {
     path: PathBuf,
     saved: Flags,
+    exists: bool,
 }
 
 fn read(file: &File) -> Result<Flags, String> {
@@ -51,6 +52,26 @@ fn open(path: &Path) -> Result<File, String> {
 }
 
 impl Plan {
+    /// Keep a distinct plan per INI and never replace an operator's plan on first use.
+    /// No writes on boot, including when the station directory is read-only.
+    pub fn station(ini: &Path, da: bool) -> Result<Self, String> {
+        let path = std::path::absolute(ini)
+            .map_err(|e| e.to_string())?
+            .with_extension("protocols.json");
+        match path.symlink_metadata() {
+            Ok(_) => Self::load(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self {
+                path,
+                saved: Flags {
+                    mqtt: false,
+                    opcua: true,
+                    opcda: da,
+                },
+                exists: false,
+            }),
+            Err(e) => Err(e.to_string()),
+        }
+    }
     pub fn load(path: PathBuf) -> Result<Self, String> {
         let path = std::path::absolute(path).map_err(|e| e.to_string())?;
         let name = path
@@ -61,7 +82,11 @@ impl Plan {
             return Err("invalid protocol plan filename".into());
         }
         let saved = read(&open(&path)?)?;
-        Ok(Self { path, saved })
+        Ok(Self {
+            path,
+            saved,
+            exists: true,
+        })
     }
     pub fn allows(&self, protocol: Protocol) -> bool {
         let mut flags = self.saved;
@@ -80,7 +105,11 @@ impl Plan {
             .open(lock_name)
             .map_err(|e| e.to_string())?;
         lock.try_lock().map_err(|e| e.to_string())?;
-        let current = read(&open(&self.path)?)?;
+        let current = if self.exists {
+            read(&open(&self.path)?)?
+        } else {
+            self.saved
+        };
         if current != self.saved {
             return Err("protocol plan changed externally, restart Host before saving".into());
         }
@@ -102,7 +131,9 @@ impl Plan {
                 {
                     use std::os::windows::fs::OpenOptionsExt;
                     // GENERIC_READ | GENERIC_WRITE | DELETE. Rename this exact file.
-                    options.access_mode(0xC001_0000).share_mode(1);
+                    if self.exists {
+                        options.access_mode(0xC001_0000).share_mode(1);
+                    }
                 }
                 #[cfg(unix)]
                 {
@@ -115,6 +146,26 @@ impl Plan {
         serde_json::to_writer_pretty(&mut staged, &updated).map_err(|e| e.to_string())?;
         staged.write_all(b"\n").map_err(|e| e.to_string())?;
         staged.as_file().sync_all().map_err(|e| e.to_string())?;
+        if !self.exists {
+            #[cfg(not(windows))]
+            staged
+                .persist_noclobber(&self.path)
+                .map_err(|e| e.error.to_string())?;
+            #[cfg(windows)]
+            {
+                icem_windows_native::publish_file_no_replace(
+                    staged.path(),
+                    self.path
+                        .file_name()
+                        .ok_or("missing protocol plan filename")?,
+                )
+                .map_err(|e| e.to_string())?;
+                staged.disable_cleanup(true);
+            }
+            self.saved = updated;
+            self.exists = true;
+            return Ok(());
+        }
         #[cfg(not(windows))]
         staged
             .persist(&self.path)
@@ -159,6 +210,28 @@ mod tests {
     use super::*;
     use icem_web::protocol_control::Status;
     const BASE: &str = r#"{"mqtt":false,"opcua":true,"opcda":true}"#;
+    #[test]
+    fn station_defaults_and_operator_choices_survive_restart()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let ini = dir.path().join("config.ini");
+        let mut first = Plan::station(&ini, false)?;
+        let mut concurrent = Plan::station(&ini, false)?;
+        assert!(!first.path.exists());
+        assert!(first.allows(Protocol::OpcUa));
+        assert!(!first.allows(Protocol::OpcDa) && !first.allows(Protocol::Mqtt));
+        assert!(Plan::station(&ini, true)?.allows(Protocol::OpcDa));
+        first.save(Protocol::OpcUa, false)?;
+        assert!(concurrent.save(Protocol::Mqtt, true).is_err());
+        first.save(Protocol::OpcDa, true)?;
+        let restarted = Plan::station(&ini, false)?;
+        assert!(!restarted.allows(Protocol::OpcUa));
+        assert!(restarted.allows(Protocol::OpcDa) && !restarted.allows(Protocol::Mqtt));
+        assert!(!ini.exists());
+        std::fs::write(&first.path, "corrupt")?;
+        assert!(Plan::station(&ini, false).is_err());
+        Ok(())
+    }
     #[test]
     fn plans_round_trip_and_reject_stale_writes() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;

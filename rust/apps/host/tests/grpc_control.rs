@@ -73,7 +73,7 @@ fn grpc_host_toggle_ignores_desired_state_and_stops_listener()
         assert!(startup_layers.modbus_bound);
         // This fixture has no DA sidecar: this is the default plan, not proof
         // of a running OPC server or an actuator for the legacy DA RPC.
-        assert!(startup_layers.opc_da);
+        assert!(!startup_layers.opc_da);
         // Every command is acknowledged by the Host service owner, including
         // headless demand-attach and repeated commands. GetStatus probes the HWND.
         for visible in [false, true, true, false, true, false] {

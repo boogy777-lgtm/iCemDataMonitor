@@ -11,6 +11,16 @@ use icem_bus::{Snapshot, Zone};
 use icem_core::Freshness;
 use serde_json::{Value, json};
 
+/// Only the two read-only views required by the native Shell. Local pipe only.
+#[cfg(any(windows, test))]
+pub(crate) fn desktop_router(mut state: WebState) -> Router {
+    state.web_enabled = true;
+    Router::new()
+        .route("/api/regs", get(registers))
+        .route("/api/regs/history", get(history))
+        .with_state(state)
+}
+
 pub fn router(state: WebState) -> Router {
     use tower::Layer;
     let routes = Router::new()

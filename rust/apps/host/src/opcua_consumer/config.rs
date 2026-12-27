@@ -19,12 +19,29 @@ struct Input {
     update_interval_ms: u64,
 }
 #[derive(Clone)]
+enum Profile {
+    Station,
+    Loopback,
+    Secure(PathBuf),
+}
+#[derive(Clone)]
 pub struct Config {
     pub(super) bind: SocketAddr,
     pub(super) interval: Duration,
-    pub(super) pki_dir: Option<PathBuf>,
+    profile: Profile,
 }
 impl Config {
+    /// Built-in station mode only. A JSON or PKI error must never select it.
+    pub fn station(port: u16) -> Self {
+        Self {
+            bind: SocketAddr::from(([0, 0, 0, 0], port)),
+            interval: Duration::from_millis(100),
+            profile: Profile::Station,
+        }
+    }
+    pub fn is_station(&self) -> bool {
+        matches!(self.profile, Profile::Station)
+    }
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
@@ -48,21 +65,35 @@ impl Config {
                 "OPC UA requires unicast IP, nonzero port and interval 50..60000 ms".into(),
             );
         }
-        let pki_dir = match (input.profile.as_str(), input.pki_dir) {
-            ("loopback-anonymous-none", None) if input.bind.ip().is_loopback() => None,
-            ("sign-encrypt-x509", Some(path)) if path.is_absolute() => Some(path),
+        let profile = match (input.profile.as_str(), input.pki_dir) {
+            ("loopback-anonymous-none", None) if input.bind.ip().is_loopback() => Profile::Loopback,
+            ("sign-encrypt-x509", Some(path)) if path.is_absolute() => Profile::Secure(path),
             _ => return Err("OPC UA requires local loopback-anonymous-none or sign-encrypt-x509 with absolute pki_dir".into()),
         };
         Ok(Self {
             bind: input.bind,
             interval: Duration::from_millis(input.update_interval_ms),
-            pki_dir,
+            profile,
         })
     }
 
     pub(super) fn builder(&self) -> Result<ServerBuilder, String> {
-        let name = "iCem read-only Bus";
-        let server = if let Some(dir) = &self.pki_dir {
+        // run_with() takes the actual listener. The SDK's host is advertised to
+        // clients by GetEndpoints, where a wildcard would be unusable.
+        let host = if self.is_station() {
+            opcua::crypto::hostname().map_err(|e| format!("OPC UA station name: {e}"))?
+        } else if self.bind.is_ipv6() {
+            format!("[{}]", self.bind.ip())
+        } else {
+            self.bind.ip().to_string()
+        };
+        let port = self.bind.port();
+        let name = if self.is_station() {
+            "iCem Bus"
+        } else {
+            "iCem read-only Bus"
+        };
+        let server = if let Profile::Secure(dir) = &self.profile {
             let operator = dir.join("users/operator.der");
             for path in [
                 dir.join("own/cert.der"),
@@ -85,10 +116,16 @@ impl Config {
             let builder = Self::secure_builder(dir, token);
             let auth = Operator::new(certificate, builder.config().user_tokens.clone());
             builder.with_authenticator(Arc::new(auth))
+        } else if self.is_station() {
+            ServerBuilder::new_anonymous(name)
+                .default_endpoint("none")
+                .discovery_urls(vec![format!("opc.tcp://{host}:{port}/")])
         } else {
             ServerBuilder::new_anonymous(name)
         };
         Ok(server
+            .host(host)
+            .port(port)
             .application_name(name)
             .application_uri(APP_URI)
             .create_sample_keypair(false)
@@ -110,7 +147,7 @@ impl Config {
             .discovery_urls(vec!["/".to_owned()])
     }
     pub(super) fn verify_identity(&self, info: &ServerInfo) -> Result<(), String> {
-        if self.pki_dir.is_none() {
+        if !matches!(self.profile, Profile::Secure(_)) {
             return Ok(());
         }
         // SDK build may warn and continue if a PKI input cannot be decoded.
@@ -157,10 +194,11 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
-    fn lan_requires_explicit_pki() -> Result<(), Box<dyn std::error::Error>> {
+    fn explicit_lan_profile_requires_pki() -> Result<(), Box<dyn std::error::Error>> {
         let dir = tempfile::tempdir()?;
         let input = serde_json::json!({"bind":"192.0.2.5:4840","profile":"sign-encrypt-x509","pki_dir":dir.path(),"update_interval_ms":200});
         let config = Config::parse(&serde_json::to_vec(&input)?)?;
+        assert!(!config.is_station());
         assert!(config.builder().is_err());
         let positional =
             serde_json::json!(["192.0.2.5:4840", "sign-encrypt-x509", dir.path(), 200]);

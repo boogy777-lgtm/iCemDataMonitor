@@ -35,10 +35,10 @@ fn absent_creates_defaults_then_preserves_all_original_bytes() -> Result {
     assert_eq!(first.path, paths.canonical);
     let custom = format!(
         "; operator comment\r\n{}",
-        first.options.render().replace("modbus_on=1", "modbus_on=0")
+        first.options.render().replace("modbus_on=0", "modbus_on=1")
     );
     fs::write(&paths.canonical, &custom)?;
-    assert_eq!(paths.load()?.options.modbus_on, 0);
+    assert_eq!(paths.load()?.options.modbus_on, 1);
     assert_eq!(fs::read_to_string(&paths.canonical)?, custom);
     assert!(!root.0.join("station/Data.dat").exists());
     Ok(())

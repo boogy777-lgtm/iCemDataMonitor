@@ -129,6 +129,8 @@ mod tests {
             std::fs::create_dir(&root)?;
             let settings = IniOptions {
                 modbus_on: 0,
+                web_on: 1,
+                lansniffer_on: 1,
                 opcda_on: i32::from(opc_on),
                 ui_set_as_default: i32::from(save),
                 ..IniOptions::default()
@@ -293,7 +295,7 @@ mod tests {
                 )?;
                 let s = f.web.layers()?.sniffer.ok_or("missing projection")?;
                 assert_eq!(s.running, enabled);
-                assert!(s.available);
+                assert_eq!(s.available, enabled);
                 assert_eq!(f.saved()?.lansniffer_on, i32::from(!save || enabled));
             }
             // Persistence failure preserves runtime state and the last-saved view.

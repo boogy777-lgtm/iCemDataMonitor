@@ -4,7 +4,22 @@
 Run from repository root; --host and --fixture must identify existing files.
 Only child processes and temporary fixture/config files are changed.
 """
-import argparse,asyncio,json,pathlib,platform,shutil,socket,struct,subprocess,tempfile,time
+import argparse
+import asyncio
+import configparser
+import json
+import mmap
+import os
+import pathlib
+import platform
+import shutil
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+import uuid
+
 import asyncua
 from asyncua import Client, ua
 
@@ -150,7 +165,171 @@ async def verify(endpoint, writer_ticks):
   await sub.delete()
   return {'capture_generation':data[8].Value.Value,'namespace':ns,'browse_variables':len(children),'types':['UInt16','Int32','Float','Float','UInt16'],'nan_bits':'7fc01234','negative_zero_bits':'80000000','source_timestamps':'absent','server_timestamps':'present','inactive_LAN':'BadOutOfService','active_RAW':'Good','read_only':True,'subscription_initial_notification':True,'COM_time':before,'writer_ticks':{names[i]:data[i].Value.Value for i in [5,6,7]}}
 
+async def verify_station(writer):
+    """Run against the default network endpoint. Never send a write to an arbitrary URL."""
+    host = socket.gethostname()
+    endpoint = f'opc.tcp://{host}:4840/'
+    # Query locally, then connect to the host name returned by discovery.
+    discovery = await Client('opc.tcp://127.0.0.1:4840/', timeout=4).connect_and_get_server_endpoints()
+    matches = [e for e in discovery if e.EndpointUrl.casefold() == endpoint.casefold()
+               and e.SecurityMode == ua.MessageSecurityMode.None_
+               and e.SecurityPolicyUri == 'http://opcfoundation.org/UA/SecurityPolicy#None'
+               and any(t.TokenType == ua.UserTokenType.Anonymous for t in e.UserIdentityTokens)]
+    if len(matches) != 1:
+        raise RuntimeError(f'No unique station Anonymous/None endpoint for {endpoint}: {discovery}')
+    async with Client(matches[0].EndpointUrl, timeout=4) as client:
+        ns = await client.get_namespace_index('urn:icem:bus:v1')
+        folder = client.get_node(ua.NodeId('Bus', ns))
+        generation = client.get_node(ua.NodeId('capture_generation', ns))
+        # A listener can be ready before acquisition has populated the model.
+        while await generation.read_value() == 0:
+            await asyncio.sleep(.05)
+        children = {node.nodeid.Identifier: node for node in await folder.get_children()}
+        value = children['var6']
+        if await value.read_value() != 1.0 or await children['var4'].read_value() != 1700000000:
+            raise RuntimeError('Unexpected Bus fixture before the subscription')
+
+        class Handler:
+            def __init__(self):
+                self.initial = asyncio.Event()
+                self.updated = asyncio.Event()
+
+            def datachange_notification(self, node, sample, data):
+                if sample == 1.0:
+                    self.initial.set()
+                elif sample == 2.0:
+                    self.updated.set()
+
+        events = Handler()
+        sub = await client.create_subscription(100, events, queue_maxsize=4)
+        try:
+            await sub.subscribe_data_change(value, queuesize=2)
+            await asyncio.wait_for(events.initial.wait(), 4)
+            await writer('write 7 16384', 'WRITTEN')  # COM var6 CDAB, upper word 0x4000
+            await asyncio.wait_for(events.updated.wait(), 4)
+        finally:
+            await sub.delete()
+
+        # Freeze the producer mutex to observe the short-lived write deterministically.
+        await writer('hold', 'HELD')
+        try:
+            while await children['capture_status'].read_value() != 'retained':
+                await asyncio.sleep(.05)
+            before = await generation.read_value()
+            await value.write_value(ua.DataValue(ua.Variant(99.0, ua.VariantType.Float)))
+            held = await value.read_data_value(raise_on_bad_status=False)
+            if held.Value.Value != 99.0 or held.StatusCode.value != ua.StatusCodes.UncertainLastUsableValue:
+                raise RuntimeError(f'Unexpected write or quality while retaining the last capture: {held}')
+            try:
+                await generation.write_value(ua.DataValue(ua.Variant(0, ua.VariantType.UInt64)))
+            except ua.UaStatusCodeError as error:
+                if error.code not in (ua.StatusCodes.BadUserAccessDenied, ua.StatusCodes.BadNotWritable):
+                    raise
+            else:
+                raise RuntimeError('Server accepted a write to capture metadata')
+        finally:
+            await writer('release', 'RELEASED')
+        while (after := await generation.read_value()) <= before:
+            await asyncio.sleep(.05)
+        if await value.read_value() != 2.0:
+            raise RuntimeError('New MMF generation did not restore COM var6')
+        return dict(endpoint=matches[0].EndpointUrl, anonymous=True, security='None',
+                    browse_count=len(children), subscription=[1.0, 2.0], temporary_write=99.0,
+                    retained_quality=held.StatusCode.name, metadata_read_only=True,
+                    restored=2.0, generation_before=before, generation_after=after)
+
+
+async def run_station(a, root, log):
+    """Use private station files, names and the existing .NET MMF producer."""
+    if os.name != 'nt' or pathlib.Path(r'C:\ProgramData\Halliburton\iCem\DataMonitoring\Data.dat').exists():
+        raise RuntimeError('Station probe requires an isolated Windows runner without existing station data')
+    ini, bus = root / 'config.ini', root / 'Data.dat'
+    env = dict(os.environ, PROGRAMDATA=str(root / 'program'), LOCALAPPDATA=str(root / 'local'))
+    name = 'icem-ua-' + uuid.uuid4().hex
+    mapping, mutex = 'Local\\' + name + '-map', 'Local\\' + name + '-mutex'
+    command = [pathlib.Path(a.host).resolve(), '--station-config', ini, '--bus-map', mapping,
+               '--bus-mutex', mutex, '--rpc-pipe', name]
+    # Generate the real config instead of copying the expected flags into a test INI.
+    subprocess.run([*command, '--duration-ms', '500'], cwd=root, env=env, check=True,
+                   timeout=18, stdout=log, stderr=subprocess.STDOUT)
+    config = configparser.ConfigParser(interpolation=None)
+    config.read(ini, encoding='utf-8-sig')
+    flags = {k: int(config['station'][k]) for k in ('modbus_on', 'web_on', 'opcda_on', 'lansniffer_on')}
+    if any(flags.values()):
+        raise RuntimeError(f'Unexpected station defaults: {flags}')
+    config['station']['mmf_path'] = str(bus)
+    with ini.open('w', encoding='utf-8-sig') as file:
+        config.write(file, space_around_delimiters=False)
+    shutil.copyfile(a.fixture, bus)
+    producer = pathlib.Path(__file__).resolve().parents[2] / 'tests/support/BusProducer.ps1'
+    child = await asyncio.create_subprocess_exec(
+        'pwsh', '-NoProfile', '-File', producer, '-Path', bus, '-Map', mapping, '-Mutex', mutex,
+        cwd=root, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=log)
+    host = None
+
+    async def writer(request, expected):
+        if request:
+            child.stdin.write((request + '\n').encode('ascii'))
+            await child.stdin.drain()
+        line = await asyncio.wait_for(child.stdout.readline(), 15)
+        if line.strip() != expected.encode('ascii'):
+            raise RuntimeError(f'BusProducer: expected {expected}, got {line!r}')
+
+    try:
+        await writer(None, 'READY')
+        host = await asyncio.create_subprocess_exec(
+            *command, '--duration-ms', '25000', cwd=root, env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=subprocess.STDOUT)
+        while line := await host.stdout.readline():
+            log.write(line)
+            if b'Consumers:' in line:
+                break
+        if not all(token in line for token in (b'opcua=Some(Running)', b'opc-da=None', b'mqtt=None')):
+            raise RuntimeError(f'Unexpected Host startup state: {line!r}')
+        for port in (502, 8090):
+            with socket.socket() as sock:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+                sock.bind(('0.0.0.0', port))  # Fails if a station TCP listener is active.
+        checks = await asyncio.wait_for(verify_station(writer), 18)
+        # BusProducer deliberately does not Flush. Compare another mapped view
+        # while it is alive instead of depending on file-cache writeback.
+        expected = bytearray(pathlib.Path(a.fixture).read_bytes())
+        struct.pack_into('>H', expected, 64 + 7 * 2, 16384)
+        with bus.open('rb') as file, mmap.mmap(file.fileno(), 0, access=mmap.ACCESS_READ) as view:
+            if view[:] != expected:
+                raise RuntimeError('Bus bytes changed outside the test producer write')
+        log.write((await host.communicate())[0])
+        await writer('quit', 'BYE')
+        if await child.wait() != 0 or host.returncode != 0:
+            raise RuntimeError(f'Exit codes Host={host.returncode}, producer={child.returncode}')
+        return dict(checks, disabled_by_default=flags, closed_ports=[502, 8090], mmf_preserved=True)
+    finally:
+        for process in (host, child):
+            if process is not None and process.returncode is None:
+                process.kill()
+                await asyncio.wait_for(process.wait(), 5)
+
+
+def station_main(a):
+    output = pathlib.Path(a.output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    result = dict(result='FAIL', client='asyncua ' + asyncua.__version__, platform=platform.platform(),
+                  scope='Windows machine name, independent .NET MMF producer and Rust Host on one runner')
+    try:
+        with tempfile.TemporaryDirectory(prefix='icem-ua-station-') as tmp, output.with_suffix('.host.log').open('wb') as log:
+            checks = asyncio.run(asyncio.wait_for(run_station(a, pathlib.Path(tmp).resolve(), log), 80))
+            result.update(result='PASS', checks=checks, host_exit=0)
+    except Exception as error:
+        result.update(result='FAIL', error=repr(error))
+        raise
+    finally:
+        output.write_text(json.dumps(result, indent=2) + '\n', encoding='utf-8')
+        print(json.dumps(result))
+
+
 def main(a):
+ if a.station_only:
+  return station_main(a)
  startup_seconds,test_seconds=15,15
  host_duration_ms=(startup_seconds+test_seconds+5)*1000
  pathlib.Path(a.output).parent.mkdir(parents=True,exist_ok=True)
@@ -204,5 +383,7 @@ if __name__ == '__main__':
  p.add_argument('--host',required=True)
  p.add_argument('--fixture',required=True)
  p.add_argument('--output',required=True)
- p.add_argument('--x509-only',action='store_true',help='Only run the SignAndEncrypt X.509 trust and operator checks')
+ modes=p.add_mutually_exclusive_group()
+ modes.add_argument('--x509-only',action='store_true',help='Only run the SignAndEncrypt X.509 trust and operator checks')
+ modes.add_argument('--station-only',action='store_true',help='Test factory defaults with the Windows MMF producer')
  main(p.parse_args())

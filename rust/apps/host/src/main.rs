@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Development host: explicit fixture or Windows live MMF. No production UI/lifecycle yet.
+//! Windows station Host and explicit diagnostic sources.
 use icem_bus::Snapshot;
 use icem_config::IniOptions;
 use icem_core::{Freshness, SnapshotOrigin, SnapshotRead, SnapshotSource, SourceError};
@@ -190,7 +190,7 @@ fn options() -> Result<Options, String> {
     if plan_path.is_some() && !(autostart || config.is_some()) {
         return Err("--protocol-plan requires a station configuration".into());
     }
-    let protocol_plan = plan_path.map(protocol_plan::Plan::load).transpose()?;
+    let mut protocol_plan = plan_path.map(protocol_plan::Plan::load).transpose()?;
     let settings = if autostart || config.is_some() {
         let paths = match config.take() {
             Some(path) => icem_config::StationPaths::explicit(path),
@@ -206,8 +206,24 @@ fn options() -> Result<Options, String> {
         IniOptions::default()
     };
     let has_config = config.is_some();
+    // Explicit deployments are self-contained. In particular a missing secure
+    // profile in an explicit plan must never open the anonymous station endpoint.
+    let mut opc_da = settings.opcda_on == 1 || (!has_config && opc_da_config.is_some());
+    if let Some(ini) = config.as_deref()
+        && protocol_plan.is_none()
+        && opcua.is_none()
+        && mqtt.is_none()
+        && opc_da_config.is_none()
+    {
+        let plan = protocol_plan::Plan::station(ini, opc_da)?;
+        opc_da = plan.allows(optional_consumers::Protocol::OpcDa);
+        protocol_plan = Some(plan);
+        opcua = Some(opcua_consumer::Config::station(4840));
+        mqtt = Some(mqtt_consumer::Config::station());
+    }
+    let web_on = !has_config || settings.web_on == 1 || web_port.is_some() || web_bind.is_some();
     let web = web_bind.or_else(|| {
-        has_config.then(|| {
+        (has_config && web_on).then(|| {
             SocketAddr::from((
                 if settings.web_remote_on == 1 {
                     [0, 0, 0, 0]
@@ -254,10 +270,10 @@ fn options() -> Result<Options, String> {
             u64::try_from(settings.modbus_tick_ms).map_err(|_| "invalid tick")?,
         ),
         total: u16::try_from(settings.total).map_err(|_| "invalid config total")?,
-        modbus_on: settings.modbus_on == 1,
+        modbus_on: !has_config || settings.modbus_on == 1,
         web,
-        web_on: settings.web_on == 1,
-        opc_da: settings.opcda_on == 1,
+        web_on,
+        opc_da,
         protocol_plan,
         set_as_default: settings.ui_set_as_default == 1,
         theme,
@@ -270,7 +286,7 @@ fn options() -> Result<Options, String> {
         opcua,
         opc_da_config: match opc_da_config {
             Some(config) => Some(config),
-            None if autostart => Some(opc_da_consumer::Config::installed()),
+            None if has_config => Some(opc_da_consumer::Config::installed()),
             None => None,
         },
     })
@@ -432,8 +448,7 @@ fn run<D: icem_platform_windows::console::Device>(
             }
         }
     };
-    // Match active legacy composition: sniffer requires the loaded registry,
-    // and StartLayersAsync starts it regardless of lansniffer_on (audit D06).
+    // A configured but disabled owner can be started by Shell without opening Npcap at boot.
     // Fixture-only runs never silently open a physical capture device.
     let capture_started = Instant::now();
     let sniffer_plan = options
@@ -479,6 +494,9 @@ fn run<D: icem_platform_windows::console::Device>(
         options.theme,
         names,
     );
+    if options.rpc_pipe.is_some() {
+        web.enable_desktop_history();
+    }
     web.attach_boot(boot.clone());
     #[cfg(windows)]
     web.attach_navigation(Arc::new(windows::ShellSignals));
@@ -579,7 +597,13 @@ fn run<D: icem_platform_windows::console::Device>(
                     windows::open_panel(options.rpc_pipe.as_deref().unwrap_or(icem_web::HOST_PIPE))
                         .map_err(Into::into)
                 }
-                Action::Web => windows::open_web(&web_url).map_err(Into::into),
+                Action::Web if web_address.is_some() => {
+                    windows::open_web(&web_url).map_err(Into::into)
+                }
+                Action::Web => {
+                    windows::open_panel(options.rpc_pipe.as_deref().unwrap_or(icem_web::HOST_PIPE))
+                        .map_err(Into::into)
+                }
                 Action::Console(visible) => {
                     console.set_visible(visible).map(|_| ()).map_err(Into::into)
                 }
@@ -742,7 +766,7 @@ fn main() -> ExitCode {
         .any(|a| matches!(a.as_str(), "--help" | "-h"))
     {
         diagnostic!(
-            "icem-host-dev [--autostart] [--ini PATH] [--port N] [--protocol-plan FILE]\nicem-host-dev [--start] snapshot|get main|lan|raw|header\nicem-host-dev stop|restart\nDevelopment: --modbus-fixture PATH | --bus-live PATH | --station-config PATH [--bind IP:PORT]\nOptional MQTT publisher: --mqtt-config FILE\nOptional OPC UA server: --opcua-config FILE\nOptional OPC DA sidecar: --opc-da-config FILE"
+            "icem-host-dev [--autostart] [--ini PATH] [--port N] [--protocol-plan FILE]\nicem-host-dev [--start] snapshot|get main|lan|raw|header\nicem-host-dev stop|restart\nDevelopment: --modbus-fixture PATH | --bus-live PATH | --station-config PATH [--bind IP:PORT]\nOptional MQTT publisher: --mqtt-config FILE\nStation default: OPC UA :4840 Anonymous/None. Explicit profile: --opcua-config FILE\nOptional OPC DA sidecar: --opc-da-config FILE"
         );
         return ExitCode::SUCCESS;
     }

@@ -34,8 +34,6 @@ fn launch(config: &std::path::Path, pipe: &str) -> Launch {
             "0".into(),
             "--bind".into(),
             "127.0.0.1:0".into(),
-            "--web-bind".into(),
-            "127.0.0.1:0".into(),
         ],
     }
 }
@@ -78,7 +76,36 @@ fn actual_host_missing_concurrent_existing_failed_config_and_read_only_cli() -> 
         // and on clean builders. External bus absence is not a lifecycle invariant.
         let status = rpc.get_status(HostStatusRequest {}).await?.into_inner();
         let layers = status.layers.ok_or("Host status omitted layer state")?;
-        assert!(layers.modbus && layers.modbus_bound);
+        assert!(
+            !layers.modbus
+                && !layers.modbus_bound
+                && !layers.web
+                && !layers.opc_da
+                && !layers.sniffer
+        );
+        use icem_web::protocol_control::{self, Protocol};
+        let startup = protocol_control::request(&pipe, protocol_control::Command::Get).await?;
+        assert!(startup.opcua.running, "{startup:?}");
+        assert!(startup.opcda.configured && !startup.opcda.enabled);
+        assert!(startup.mqtt.configured && !startup.mqtt.enabled);
+        for enabled in [false, true] {
+            let state = protocol_control::request(
+                &pipe,
+                protocol_control::Command::Set {
+                    protocol: Protocol::OpcUa,
+                    enabled,
+                },
+            )
+            .await?;
+            assert!(state.ok && state.opcua.running == enabled, "{state:?}");
+            let flags: serde_json::Value =
+                serde_json::from_slice(&fs::read(config.with_extension("protocols.json"))?)?;
+            assert_eq!(
+                flags,
+                serde_json::json!({"opcua":enabled,"opcda":false,"mqtt":false})
+            );
+            assert_eq!(fs::read(&config)?, original);
+        }
         drop(rpc);
         // A direct duplicate cannot parse/repair even a deliberately corrupt input.
         let corrupt = station.0.join("corrupt.ini");

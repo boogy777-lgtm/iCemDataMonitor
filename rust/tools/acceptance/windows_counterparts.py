@@ -72,7 +72,7 @@ def main():
                   platform=platform.platform(), python=sys.version,
                   counterpart_manifest_sha256=hashlib.sha256((HERE / 'windows-counterparts.json').read_bytes()).hexdigest(),
                   mosquitto=manifest['mosquitto'], wheels=manifest['wheels'],
-                  scope='Windows loopback fixture; no live MMF, AddIn or hardware claim')
+                  scope='Windows single-machine fixtures and synthetic .NET MMF producer; no AddIn or hardware claim')
     started = time.monotonic()
     try:
         archive = work / 'mosquitto.tar.gz'
@@ -116,10 +116,11 @@ def main():
             ('nplus1_mqtt_broker.py', 'mqtt.json', mqtt),
             ('nplus1_opcua_client.py', 'opcua.json', []),
             ('nplus1_mqtt_broker.py', 'mqtt_tls.json', [*mqtt, '--tls-only']),
-            ('nplus1_opcua_client.py', 'opcua_x509.json', ['--x509-only'])):
+            ('nplus1_opcua_client.py', 'opcua_x509.json', ['--x509-only']),
+            ('nplus1_opcua_client.py', 'opcua_station.json', ['--station-only'])):
             report = evidence / output
-            log = (report.with_suffix('.log') if '--tls-only' in extra or '--x509-only' in extra
-                   else evidence / (script + '.log'))
+            log = (evidence / (script + '.log') if output in ('mqtt.json', 'opcua.json')
+                   else report.with_suffix('.log'))
             run([python, HERE / script, '--host', args.host.resolve(), '--fixture', args.fixture.resolve(),
                  '--output', report, *extra], log, timeout=100, env=env)
             data = json.loads(report.read_text())

@@ -296,6 +296,14 @@ impl Render for Monitor {
                 cx,
             ))
             .child(self.toggle(
+                "WebSwitch",
+                "Web / gRPC · после перезапуска Host",
+                layers.is_some_and(|s| s.web),
+                Request::Layer(Layer::Web),
+                layers.is_some_and(|s| s.set_as_default),
+                cx,
+            ))
+            .child(self.toggle(
                 "SnifferSwitch",
                 "LAN sniffer",
                 layers.is_some_and(|s| s.sniffer),
@@ -325,12 +333,11 @@ impl Render for Monitor {
         }
         facts = facts
             .child(self.model.protocols.note.clone())
-            .child(format!(
-                "OPC DA: legacy-флаг INI = {} (не состояние сервера)",
-                layers
-                    .map(|s| s.opc_da.to_string())
-                    .unwrap_or_else(|| "—".into())
-            ))
+            .child(if layers.is_some_and(|s| s.set_as_default) {
+                "Изменения сохраняются для следующего запуска"
+            } else {
+                "Настройки действуют до выхода. Для Web требуется сохранение."
+            })
             .child(self.toggle(
                 "ConsoleSwitch",
                 "Консоль",

@@ -27,6 +27,20 @@ pub struct Config {
     pub(super) reconnect: Duration,
 }
 impl Config {
+    /// Prepared for the Shell switch. No connection is attempted until enabled.
+    pub fn station() -> Self {
+        Self {
+            transport: rumqttc::Transport::tcp(),
+            broker: SocketAddr::from(([127, 0, 0, 1], 1883)),
+            client_id: "icem-monitor".into(),
+            topic: "icem/state".into(),
+            qos: rumqttc::QoS::AtLeastOnce,
+            retain: true,
+            interval: Duration::from_millis(200),
+            reconnect: Duration::from_secs(2),
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)

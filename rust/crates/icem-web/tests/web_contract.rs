@@ -1026,3 +1026,25 @@ async fn malformed_http_success_preserves_partial_outcome_and_empty_selection_sk
     assert_eq!(fixture.join().map_err(|_| "fixture panic")??.len(), 1);
     Ok(())
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn native_dashboard_and_history_work_without_any_web_listener() -> TestResult {
+    let (mut host, _requests) =
+        WebState::new(Default::default(), Default::default(), Default::default());
+    host.enable_desktop_history();
+    host.probe(&reply(&image(), Freshness::Fresh)?, 1_700_000_000_123)?;
+    let name = format!("icem-native-dashboard-{}", std::process::id());
+    let rpc = icem_web::LocalRpcServer::bind(&name, host.clone())?;
+    let selected = icem_web::shell::Selection::new(vec![6])?;
+    assert!(icem_web::desktop_endpoint::request(&name).await.is_err());
+    let local = icem_web::dashboard_client::read_pipe(&name, &selected).await?;
+    assert_eq!(local.registers.scalars().len(), 4);
+    assert!(local.history.is_ok());
+    rpc.stop()?;
+    let web = icem_web::WebServer::bind("127.0.0.1:0".parse()?, host)?;
+    let tcp = icem_web::dashboard_client::read(web.local_addr(), &selected).await?;
+    assert!(tcp.history.is_err()); // desktop history must not enable HTTP history
+    web.stop()?;
+    Ok(())
+}

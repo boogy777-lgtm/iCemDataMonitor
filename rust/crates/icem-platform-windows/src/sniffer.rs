@@ -36,7 +36,7 @@ impl State {
 pub struct Status {
     pub state: State,
     pub available: bool,
-    /// Controller session plan. Legacy startup capture runs even when this is false (D06).
+    /// Disabled means no open capture handle, including on the very first poll.
     pub enabled: bool,
     pub adapter: String,
     pub last_error: String,
@@ -58,7 +58,6 @@ pub struct Capture<D: CaptureDevice> {
     macs: BTreeSet<[u8; 6]>,
     stopped: bool,
     now: Duration,
-    processing: bool,
     catalog: Option<crate::sniffer_catalog::Catalog>,
     witness_due: Duration,
 }
@@ -68,7 +67,11 @@ impl<D: CaptureDevice> Capture<D> {
             device,
             hint,
             status: Status {
-                state: State::Starting,
+                state: if enabled {
+                    State::Starting
+                } else {
+                    State::Paused
+                },
                 available: false,
                 enabled,
                 adapter: String::new(),
@@ -87,7 +90,6 @@ impl<D: CaptureDevice> Capture<D> {
             macs: BTreeSet::new(),
             stopped: false,
             now: Duration::ZERO,
-            processing: true,
             catalog: None,
             witness_due: Duration::from_secs(1),
         }
@@ -124,16 +126,28 @@ impl<D: CaptureDevice> Capture<D> {
     }
     /// A failed operation does not change the processing plan. No mutation retry.
     pub fn toggle(&mut self) -> Result<(), String> {
-        if self.stopped || !self.status.available {
+        if self.stopped || (self.status.enabled && !self.status.available) {
             return Err("sniffer capture is unavailable".into());
         }
-        self.status.enabled = !self.status.enabled;
-        self.processing = self.status.enabled;
-        self.status.state = if self.processing {
-            State::Running
+        if self.status.enabled {
+            self.device.close();
+            self.status.available = false;
+            self.status.enabled = false;
+            self.status.state = State::Paused;
         } else {
-            State::Paused
-        };
+            // An operator can retry a failed manual start without restarting the Host.
+            match self.device.open(self.hint.as_deref()) {
+                Ok(adapter) => self.status.adapter = adapter,
+                Err(error) => {
+                    self.device.close();
+                    self.status.last_error.clone_from(&error);
+                    return Err(error);
+                }
+            }
+            self.status.available = true;
+            self.status.enabled = true;
+            self.status.state = State::Running;
+        }
         self.status.last_error.clear();
         self.status.frames_per_sec = 0.;
         self.window_frames = 0;
@@ -147,7 +161,7 @@ impl<D: CaptureDevice> Capture<D> {
         if let Some(catalog) = &mut self.catalog {
             catalog.advance(now);
         }
-        if self.stopped {
+        if self.stopped || !self.status.enabled {
             return;
         }
         if !self.status.available {
@@ -159,11 +173,7 @@ impl<D: CaptureDevice> Capture<D> {
                     self.status.adapter = adapter;
                     self.status.available = true;
                     self.status.last_error.clear();
-                    self.status.state = if self.processing {
-                        State::Running
-                    } else {
-                        State::Paused
-                    };
+                    self.status.state = State::Running;
                     self.window_at = now;
                 }
                 Err(error) => {
@@ -176,8 +186,7 @@ impl<D: CaptureDevice> Capture<D> {
             match self.device.next_packet() {
                 Ok(Some(frame)) if frame.len() <= 65535 => {
                     // Software mirror of the native ether multicast filter.
-                    // Paused capture drains/discards; no application backlog.
-                    if self.processing && frame.len() >= 14 && frame[0] & 1 != 0 {
+                    if frame.len() >= 14 && frame[0] & 1 != 0 {
                         self.observe(&frame, now);
                     }
                 }
@@ -228,7 +237,9 @@ impl<D: CaptureDevice> Capture<D> {
     }
     pub fn stop(&mut self) {
         if !self.stopped {
-            self.device.close();
+            if self.status.available {
+                self.device.close();
+            }
             self.stopped = true;
             self.status.available = false;
             self.status.state = State::Stopped;

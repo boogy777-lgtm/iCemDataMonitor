@@ -276,15 +276,31 @@ impl OptionalConsumers {
                 continue;
             }
             if let Err(error) = self.set_enabled(registry, protocol, true) {
-                if protocol != Protocol::OpcDa
-                    || !self
-                        .opc_da
-                        .as_ref()
-                        .is_some_and(opc_da_consumer::Config::is_installed)
-                {
-                    return Err(error);
+                // Keep the control pipe alive so the operator can retry a busy port.
+                let name = match protocol {
+                    Protocol::OpcDa
+                        if self
+                            .opc_da
+                            .as_ref()
+                            .is_some_and(opc_da_consumer::Config::is_installed) =>
+                    {
+                        "OPC DA"
+                    }
+                    Protocol::OpcUa
+                        if self
+                            .opcua
+                            .as_ref()
+                            .is_some_and(opcua_consumer::Config::is_station) =>
+                    {
+                        "OPC UA"
+                    }
+                    _ => return Err(error),
+                };
+                let log = warning.get_or_insert_with(String::new);
+                if !log.is_empty() {
+                    log.push('\n');
                 }
-                warning = Some(format!("Installed OPC DA startup failed: {error}"));
+                log.push_str(&format!("Installed {name} startup failed: {error}"));
             }
         }
         Ok(warning)

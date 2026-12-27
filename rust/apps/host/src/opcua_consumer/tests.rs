@@ -10,11 +10,12 @@ use std::time::Duration;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 fn config() -> Config {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    Config {
-        bind: listener.local_addr().unwrap(),
-        pki_dir: None,
-        interval: Duration::from_millis(50),
-    }
+    let json = serde_json::json!({
+        "bind": listener.local_addr().unwrap(),
+        "profile": "loopback-anonymous-none",
+        "update_interval_ms": 50,
+    });
+    Config::parse(&serde_json::to_vec(&json).unwrap()).unwrap()
 }
 fn snapshot(bits: u32) -> Arc<icem_bus::Snapshot> {
     let mut bytes = include_bytes!("../../../../tests/fixtures/bus-v5-minimal.bin").to_vec();
@@ -92,6 +93,128 @@ fn strict_config_and_quality() {
         StatusCode::UncertainLastUsableValue
     );
 }
+#[tokio::test(flavor = "current_thread")]
+async fn station_anonymous_discovery_and_typed_writes_until_next_capture() -> TestResult {
+    let mut station = Config::station(4840);
+    assert!(station.is_station());
+    assert_eq!(
+        station.bind,
+        std::net::SocketAddr::from(([0, 0, 0, 0], 4840))
+    );
+    // Keep this test local and parallel-safe. Discovery must still return the
+    // station name, independent of the address used for the TCP connection.
+    station.bind = config().bind;
+    let url = format!("opc.tcp://{}/", station.bind);
+    let advertised = format!(
+        "opc.tcp://{}:{}/",
+        opcua::crypto::hostname()?,
+        station.bind.port()
+    );
+    let (mut publisher, reader) = latest_snapshot();
+    let frame = snapshot(2.5_f32.to_bits());
+    let capture = || {
+        Ok(SnapshotRead {
+            snapshot: frame.clone(),
+            freshness: Freshness::Fresh,
+            origin: SnapshotOrigin::Captured,
+        })
+    };
+    let now = Instant::now();
+    publisher.publish(capture(), now, now, None).unwrap();
+    let mut server = start(station, reader.clone())?;
+    let mut client = ClientBuilder::new()
+        .application_name("icem-UA-station-test")
+        .application_uri("urn:icem:test:station")
+        .create_sample_keypair(false)
+        .session_retry_limit(1)
+        .client()
+        .map_err(|e| e.join("; "))?;
+    let endpoints = client.get_server_endpoints_from_url(url.as_str()).await?;
+    assert_eq!(endpoints.len(), 1);
+    assert_eq!(endpoints[0].endpoint_url, advertised);
+    assert_eq!(
+        endpoints[0].server.discovery_urls,
+        Some(vec![advertised.into()])
+    );
+    let (session, events) = client
+        .connect_to_matching_endpoint(
+            (url.as_str(), "None", MessageSecurityMode::None),
+            IdentityToken::Anonymous,
+        )
+        .await?;
+    events.spawn();
+    tokio::time::timeout(Duration::from_secs(5), session.wait_for_connection()).await?;
+    let ns = session.get_namespace_index(NAMESPACE).await?;
+    let write = |name: &str, value: Variant| WriteValue {
+        node_id: NodeId::new(ns, name),
+        attribute_id: AttributeId::Value as u32,
+        value: DataValue::value_only(value),
+        index_range: NumericRange::None,
+    };
+    let mut sample = write("var200", Variant::Float(99.0));
+    sample.value.source_timestamp = Some(DateTime::epoch());
+    sample.value.status = Some(StatusCode::BadOutOfService);
+    let results = session
+        .write(&[
+            sample,
+            write("var200", Variant::Double(8.0)),
+            write("var4", Variant::Int32(-1)),
+            write("var0", Variant::UInt16(1234)),
+            write("capture_generation", Variant::UInt64(0)),
+        ])
+        .await?;
+    assert_eq!(results[0], StatusCode::Good);
+    assert_eq!(results[1], StatusCode::BadTypeMismatch);
+    assert_eq!(results[2], StatusCode::Good);
+    assert_eq!(results[3], StatusCode::Good);
+    assert!(results[4].is_bad());
+    let fields = ["var200", "var4", "var0", "capture_generation"]
+        .map(|name| read(ns, name, AttributeId::Value));
+    let read_bus = || session.read(&fields, TimestampsToReturn::Both, 0.0);
+    let values = read_bus().await?;
+    assert_eq!(values[0].value, Some(Variant::Float(99.0)));
+    assert_eq!(values[0].status(), StatusCode::Good);
+    assert!(values[0].source_timestamp.is_none());
+    assert_eq!(values[1].value, Some(Variant::Int32(-1)));
+    assert_eq!(values[1].status(), StatusCode::BadOutOfService);
+    assert_eq!(values[2].value, Some(Variant::UInt16(1234)));
+    assert_eq!(values[3].value, Some(Variant::UInt64(1)));
+    assert!(Arc::ptr_eq(
+        &reader.latest().unwrap().snapshot.unwrap(),
+        &frame
+    ));
+    let now = Instant::now();
+    publisher
+        .publish(Err(SourceError::Unavailable), now, now, None)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let held = read_bus().await?;
+        assert_eq!(held[0].value, Some(Variant::Float(99.0)));
+        if held[0].status() == StatusCode::UncertainLastUsableValue {
+            break;
+        }
+        assert!(Instant::now() < deadline, "failed acquisition not reported");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let now = Instant::now();
+    publisher.publish(capture(), now, now, None).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    loop {
+        let restored = read_bus().await?;
+        if restored[3].value == Some(Variant::UInt64(2)) {
+            assert_eq!(restored[0].value, Some(Variant::Float(2.5)));
+            assert_eq!(restored[0].status(), StatusCode::Good);
+            break;
+        }
+        assert!(Instant::now() < deadline, "new capture not projected");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    session.disconnect().await?;
+    server.stop(Instant::now() + Duration::from_secs(2))?;
+    Ok(())
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn real_sdk_client_types_subscriptions_outage_and_lifecycle() -> TestResult {
     let (mut publisher, reader) = latest_snapshot();

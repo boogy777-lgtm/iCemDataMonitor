@@ -130,8 +130,7 @@ impl CaptureDevice for Device {
     fn close(&mut self) {}
 }
 #[test]
-fn existing_capture_drains_paused_frames_without_decode_and_logs_bounded_witness()
--> Result<(), String> {
+fn paused_capture_skips_decode_and_logs_bounded_witness() -> Result<(), String> {
     let frame = build([0; 6], 17, 1, &5f32.to_bits().to_be_bytes()).to_vec();
     let mut owner = Capture::new(
         Device {

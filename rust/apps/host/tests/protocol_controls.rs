@@ -281,7 +281,7 @@ fn opt_in_station_plan_controls_ua_across_restarts_and_keeps_ini_da_off()
 }
 
 #[test]
-fn installed_da_controls_own_a_test_ipc_peer_without_persisting_the_plan()
+fn installed_da_controls_persist_to_station_plan_without_rewriting_ini()
 -> Result<(), Box<dyn std::error::Error>> {
     let root = TestDirectory::for_host(
         std::env::temp_dir().join(format!("icem-installed-da-ipc-{}", std::process::id())),
@@ -361,6 +361,20 @@ fn installed_da_controls_own_a_test_ipc_peer_without_persisting_the_plan()
             if on { 2 } else { 1 }
         );
         drop(host);
+        let plan = ini.with_extension("protocols.json");
+        assert_eq!(plan.exists(), save);
+        if save {
+            let saved: serde_json::Value = serde_json::from_slice(&std::fs::read(&plan)?)?;
+            assert_eq!(
+                saved,
+                serde_json::json!({"mqtt":false, "opcua":true, "opcda":false})
+            );
+            let successor = format!("{pipe}-again");
+            let restarted = OwnedHost(root.host(&successor).spawn()?);
+            assert!(!runtime.block_on(wait_protocol(&successor))?.opcda.enabled);
+            drop(restarted);
+            std::fs::remove_file(plan)?;
+        }
         std::fs::remove_file(&marker)?;
     }
 

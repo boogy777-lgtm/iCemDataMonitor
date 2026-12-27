@@ -17,13 +17,14 @@ mod windows {
         ensured: std::sync::OnceLock<Result<(), String>>,
         session: std::sync::Mutex<Option<Session>>,
     }
-    async fn dashboard_endpoint(
+    async fn dashboard(
         explicit: Option<std::net::SocketAddr>,
         pipe: &str,
-    ) -> Result<std::net::SocketAddr, String> {
+        selected: &icem_web::shell::Selection,
+    ) -> Result<icem_web::dashboard_client::Read, String> {
         match explicit {
-            Some(endpoint) => Ok(endpoint),
-            None => icem_web::desktop_endpoint::request(pipe).await,
+            Some(endpoint) => icem_web::dashboard_client::read(endpoint, selected).await,
+            None => icem_web::dashboard_client::read_pipe(pipe, selected).await,
         }
     }
     impl icem_desktop::host::Port for HostPort {
@@ -172,8 +173,7 @@ mod windows {
                     return result;
                 }
                 if let Request::Dashboard(selected) = &command {
-                    let endpoint = dashboard_endpoint(self.endpoint, &self.pipe).await?;
-                    let data = icem_web::dashboard_client::read(endpoint, selected).await?;
+                    let data = dashboard(self.endpoint, &self.pipe, selected).await?;
                     return Ok(Response::Dashboard(Box::new(data)));
                 }
                 let mut client = client::connect(&self.pipe)
@@ -294,15 +294,13 @@ mod windows {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()?;
-            let endpoint = "127.0.0.1:8123".parse()?;
-            assert_eq!(
-                runtime.block_on(dashboard_endpoint(Some(endpoint), "invalid/pipe"))?,
-                endpoint
+            let selected = icem_web::shell::Selection::new(vec![6])?;
+            let endpoint = "192.0.2.1:8123".parse()?;
+            assert!(
+                matches!(runtime.block_on(dashboard(Some(endpoint), "invalid/pipe", &selected)), Err(e) if e.contains("loopback"))
             );
             assert!(
-                runtime
-                    .block_on(dashboard_endpoint(None, "invalid/pipe"))
-                    .is_err()
+                matches!(runtime.block_on(dashboard(None, "invalid/pipe", &selected)), Err(e) if e.contains("pipe name"))
             );
             Ok(())
         }

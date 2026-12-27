@@ -1,10 +1,10 @@
+use super::manager::{Manager, current};
 use icem_bus::{Value, Zone};
 use icem_core::publication::{CaptureStatus, PublishedSnapshot};
 use opcua::{
     server::{
         SubscriptionCache,
         address_space::{NodeType, Variable},
-        node_manager::memory::SimpleNodeManager,
     },
     types::{
         AttributeId, DataValue, DateTime, NodeId, ObjectId, QualifiedName, StatusCode,
@@ -18,8 +18,10 @@ use std::{
 const ORIGIN: &str = "measurement_time_unknown;COM_var4_raw_only;zone_ticks_AddIn_writer_not_measurement;ServerTimestamp_local_receipt";
 const SCOPE: &str = "acquisition_age_and_producer_active_not_measurement_freshness";
 pub struct Model {
-    manager: Arc<SimpleNodeManager>,
+    manager: Arc<Manager>,
     ns: u16,
+    writable: bool,
+    projected: Option<(u64, StatusCode)>,
     metadata: Vec<NodeId>,
     variables: Vec<NodeId>,
     register_count: Option<u16>,
@@ -76,7 +78,7 @@ fn variant(value: Value) -> Variant {
     }
 }
 impl Model {
-    pub fn new(manager: Arc<SimpleNodeManager>, ns: u16) -> Result<Self, String> {
+    pub fn new(manager: Arc<Manager>, ns: u16, writable: bool) -> Result<Self, String> {
         let folder = NodeId::new(ns, "Bus");
         let mut metadata = Vec::new();
         {
@@ -128,6 +130,8 @@ impl Model {
         Ok(Self {
             manager,
             ns,
+            writable,
+            projected: None,
             metadata,
             variables: Vec::new(),
             register_count: None,
@@ -152,18 +156,17 @@ impl Model {
                 for variable in snapshot.variables() {
                     let name = variable.id.to_string();
                     let id = NodeId::new(self.ns, name.as_str());
-                    if space
-                        .add_variables(
-                            vec![Variable::new(
-                                &id,
-                                QualifiedName::new(self.ns, name.as_str()),
-                                name.as_str(),
-                                variant(variable.value),
-                            )],
-                            &folder,
-                        )
-                        .contains(&false)
-                    {
+                    let mut node = Variable::new(
+                        &id,
+                        QualifiedName::new(self.ns, name.as_str()),
+                        name.as_str(),
+                        variant(variable.value),
+                    );
+                    if self.writable {
+                        node.set_writable(true);
+                        node.set_user_access_level(node.access_level());
+                    }
+                    if space.add_variables(vec![node], &folder).contains(&false) {
                         return Err("OPC UA variable creation failed".into());
                     }
                     self.variables.push(id);
@@ -228,27 +231,39 @@ impl Model {
             }
         }
         // One guard covers initial node creation, full-frame update and subscription sampling.
-        let metadata = self.metadata.iter().zip(values);
-        let variables = state
-            .snapshot
-            .iter()
-            .flat_map(|s| s.variables().map(move |v| (s, v)))
-            .zip(&self.variables)
-            .map(|((snapshot, v), id)| {
-                (
-                    id,
-                    data(
-                        variant(v.value),
-                        variable_quality(snapshot, v.id.register_address(), quality),
-                        receipt,
-                    ),
-                )
-            });
-        for (id, value) in metadata.chain(variables) {
+        for (id, value) in self.metadata.iter().zip(values) {
             match space.find_mut(id) {
                 Some(NodeType::Variable(variable)) => variable.set_data_value(value),
                 _ => return Err("OPC UA model node missing".into()),
             }
+        }
+        // UA polling can run faster than acquisition. Preserve local writes until
+        // the next physical capture, even on a failed or retained read. Quality
+        // still changes on outage, and equal MMF bytes still replace writes.
+        let frame = (state.capture_generation, quality);
+        if let Some(snapshot) = &state.snapshot
+            && (!self.writable || self.projected != Some(frame))
+        {
+            let hold = self.writable
+                && self
+                    .projected
+                    .is_some_and(|(generation, _)| generation == state.capture_generation);
+            for (v, id) in snapshot.variables().zip(&self.variables) {
+                let Some(NodeType::Variable(node)) = space.find_mut(id) else {
+                    return Err("OPC UA model node missing".into());
+                };
+                let status = variable_quality(snapshot, v.id.register_address(), quality);
+                let value = if hold {
+                    let mut local = current(node);
+                    local.status = Some(status);
+                    local.server_timestamp = Some(receipt);
+                    local
+                } else {
+                    data(variant(v.value), status, receipt)
+                };
+                node.set_data_value(value);
+            }
+            self.projected = Some(frame);
         }
         subscriptions.maybe_notify(
             self.metadata

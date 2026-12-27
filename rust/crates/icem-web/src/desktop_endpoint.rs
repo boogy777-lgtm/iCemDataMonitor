@@ -91,11 +91,23 @@ async fn read(State(state): State<WebState>) -> Result<Json<Endpoint>, StatusCod
 /// This router belongs exclusively to the local pipe, not the public web server.
 #[cfg(any(windows, test))]
 pub(crate) fn router(state: WebState) -> Router {
-    Router::new().route(PATH, get(read)).with_state(state)
+    Router::new()
+        .route(PATH, get(read))
+        .with_state(state.clone())
+        .merge(crate::rest::desktop_router(state))
 }
 
 #[cfg(windows)]
 pub async fn request(pipe: &str) -> Result<SocketAddr, String> {
+    decode(&get(pipe, PATH, 1024).await?)
+}
+
+#[cfg(windows)]
+pub(crate) async fn get(
+    pipe: &str,
+    path: &str,
+    limit: usize,
+) -> Result<hyper::body::Bytes, String> {
     use http_body_util::{BodyExt, Full};
     use hyper::Request;
     use tonic::codegen::Bytes;
@@ -122,7 +134,7 @@ pub async fn request(pipe: &str) -> Result<SocketAddr, String> {
             let _ = connection.await;
         }));
         let request = Request::builder()
-            .uri(format!("http://localhost{PATH}"))
+            .uri(format!("http://localhost{path}"))
             .body(Full::new(Bytes::new()))
             .map_err(|e| e.to_string())?;
         let response = sender
@@ -132,12 +144,12 @@ pub async fn request(pipe: &str) -> Result<SocketAddr, String> {
         if !response.status().is_success() {
             return Err(format!("Host dashboard endpoint: {}", response.status()));
         }
-        let bytes = http_body_util::Limited::new(response.into_body(), 1024)
+        let bytes = http_body_util::Limited::new(response.into_body(), limit)
             .collect()
             .await
             .map_err(|e| e.to_string())?
             .to_bytes();
-        decode(&bytes)
+        Ok(bytes)
     })
     .await
     .map_err(|_| "Host dashboard endpoint deadline exceeded".to_owned())?
