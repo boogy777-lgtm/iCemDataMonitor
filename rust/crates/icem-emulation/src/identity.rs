@@ -122,16 +122,47 @@ mod tests {
         Ok(())
     }
 
+    const ICU_19045: &str = include_str!("../../../tests/fixtures/ordinal-icu-19045.json");
+    const ICU_26100: &str = include_str!("../../../tests/fixtures/ordinal-icu-26100.json");
+    const ICU_26100_16: &str =
+        include_str!("../../../tests/fixtures/ordinal-icu-26100-net10.0.16.json");
+
+    // Only measured runtime/profile pairs are admitted. A servicing update
+    // needs a full independent capture before it can join an existing table.
+    fn capture(icu_26100: bool, runtime: &str) -> Option<&'static str> {
+        match (icu_26100, runtime) {
+            (false, "10.0.13") => Some(ICU_19045),
+            (true, "10.0.14") => Some(ICU_26100),
+            (true, "10.0.16") => Some(ICU_26100_16),
+            _ => None,
+        }
+    }
+
     #[test]
     fn both_full_captured_providers_match_their_tables() -> Result<(), Box<dyn std::error::Error>> {
-        check_capture(
-            table::MAPPINGS,
-            include_str!("../../../tests/fixtures/ordinal-icu-19045.json"),
-        )?;
-        check_capture(
-            table_icu_26100::MAPPINGS,
-            include_str!("../../../tests/fixtures/ordinal-icu-26100.json"),
-        )
+        check_capture(table::MAPPINGS, ICU_19045)?;
+        check_capture(table_icu_26100::MAPPINGS, ICU_26100)?;
+        check_capture(table_icu_26100::MAPPINGS, ICU_26100_16)?;
+        assert_eq!(ICU_26100.replace("10.0.14", "10.0.16"), ICU_26100_16);
+        Ok(())
+    }
+
+    #[test]
+    fn captured_runtime_must_belong_to_the_selected_provider()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (profile, captured) in [(false, ICU_19045), (true, ICU_26100), (true, ICU_26100_16)] {
+            let metadata: serde_json::Value = serde_json::from_str(captured)?;
+            let runtime = metadata["runtime"].as_str().ok_or("missing runtime")?;
+            if profile == cfg!(feature = "ordinal-icu-26100") {
+                assert_eq!(metadata["map"].as_array().map(Vec::len), Some(ACTIVE.len()));
+            }
+            assert_eq!(capture(profile, runtime), Some(captured));
+            assert!(capture(!profile, runtime).is_none());
+        }
+        for unknown in ["10.0.15", "10.0.17", "10.1.16", "10.0.16-preview", ""] {
+            assert!(capture(true, unknown).is_none() && capture(false, unknown).is_none());
+        }
+        Ok(())
     }
 
     #[test]
@@ -190,13 +221,24 @@ mod tests {
             "Unsupported invariant provider"
         );
         assert_eq!(oracle["useNlsActual"], false, "Unsupported NLS provider");
-        #[cfg(not(feature = "ordinal-icu-26100"))]
-        let (runtime, os, sort) = ("10.0.13", "Microsoft Windows 10.0.19045", 24985);
-        #[cfg(feature = "ordinal-icu-26100")]
-        let (runtime, os, sort) = ("10.0.14", "Microsoft Windows 10.0.26100", 31129);
-        assert_eq!(oracle["runtime"], runtime, "Unsupported BCL runtime");
-        assert_eq!(oracle["os"], os, "Unsupported Windows provider");
-        assert_eq!(oracle["sortVersion"], sort, "Unsupported ICU data");
+        let runtime = oracle["runtime"].as_str().ok_or("Missing BCL runtime")?;
+        let captured = capture(cfg!(feature = "ordinal-icu-26100"), runtime)
+            .ok_or_else(|| format!("Unsupported BCL runtime {runtime} for this profile"))?;
+        let reference: serde_json::Value = serde_json::from_str(captured)?;
+        for field in [
+            "os",
+            "architecture",
+            "framework",
+            "sortVersion",
+            "sortId",
+            "classes",
+        ] {
+            assert_eq!(
+                oracle[field], reference[field],
+                "Unsupported BCL provider field {field}"
+            );
+        }
+        assert_eq!(oracle["map"].as_array().map(Vec::len), Some(ACTIVE.len()));
         assert_eq!(oracle["scalarCount"], 1_112_064);
         let pairs: Vec<[u32; 2]> = serde_json::from_value(oracle["map"].clone())?;
         let expected: std::collections::BTreeMap<u32, u32> = pairs

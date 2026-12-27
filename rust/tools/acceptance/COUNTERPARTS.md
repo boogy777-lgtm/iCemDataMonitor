@@ -83,3 +83,15 @@ client certificate and records handshake rejection for an unrelated CA or
 missing required client certificate. The temporary directory owns the keys.
 Only status, certificate-check outcomes, protocol versions and process logs
 belong in evidence. This does not certify a production broker configuration.
+
+## OPC UA identity checks
+
+The separate `opcua_x509.json` report uses the pinned asyncua client and
+cryptography wheel. The client requests Basic256Sha256 and SignAndEncrypt
+with the test server certificate pinned. An unknown application must receive
+BadCertificateUntrusted. The test checks the rejected DER against its freshly
+created certificate before moving it into the temporary trust store.
+The operator must read the expected fixture value before and after the
+wrong-operator and anonymous attempts. Both attempts require their specific
+OPC UA failure status. A socket failure or timeout fails the test.
+The temporary PKI stays outside the uploaded evidence directory.

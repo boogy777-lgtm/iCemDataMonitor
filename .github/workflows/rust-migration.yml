@@ -7,8 +7,9 @@ permissions:
 jobs:
   verify:
     runs-on: windows-latest
-    # Cold MSVC check + build of the locked GPUI graph exceeded 15m.
-    timeout-minutes: 35
+    # A cold run already takes ~15 min through the emulator, before workspace
+    # tests, Clippy, independent peers and the dashboard (run 52114505513).
+    timeout-minutes: 55
     defaults:
       run:
         working-directory: rust

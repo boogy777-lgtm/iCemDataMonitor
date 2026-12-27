@@ -115,9 +115,11 @@ def main():
         for script, output, extra in (
             ('nplus1_mqtt_broker.py', 'mqtt.json', mqtt),
             ('nplus1_opcua_client.py', 'opcua.json', []),
-            ('nplus1_mqtt_broker.py', 'mqtt_tls.json', [*mqtt, '--tls-only'])):
+            ('nplus1_mqtt_broker.py', 'mqtt_tls.json', [*mqtt, '--tls-only']),
+            ('nplus1_opcua_client.py', 'opcua_x509.json', ['--x509-only'])):
             report = evidence / output
-            log = evidence / ('mqtt_tls.log' if '--tls-only' in extra else script + '.log')
+            log = (report.with_suffix('.log') if '--tls-only' in extra or '--x509-only' in extra
+                   else evidence / (script + '.log'))
             run([python, HERE / script, '--host', args.host.resolve(), '--fixture', args.fixture.resolve(),
                  '--output', report, *extra], log, timeout=100, env=env)
             data = json.loads(report.read_text())
