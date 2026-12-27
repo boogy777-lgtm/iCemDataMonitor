@@ -17,4 +17,6 @@ runner isolation checks; it must never be published or installed on a workstatio
 The detailed history, exact acceptance cases, and current limitations are in
 [Runtime acceptance](../../rust/docs/OPC_RUNTIME_ACCEPTANCE_2026-11-10.ru.md).
 In particular, customized DCOM descriptor repair remains a confirmed failure;
-this layout change does not fix or mask it. No local MSI installation was run.
+the [isolated no-write candidate](installer/tests/BOUNDARY_PROBE.ru.md)
+changes only the disposable acceptance copy. Its native MSI lifecycle is
+unverified. The production package and the private CI requirement are unchanged.

@@ -23,7 +23,8 @@ $snapshotHeader = Join-Path $PSScriptRoot '../OpcRepairSnapshot.h'
 $snapshotTestSource = Join-Path $PSScriptRoot 'OpcRepairSnapshotTests.cpp'
 $snapshotInventoryTest = Join-Path $PSScriptRoot 'Test-RepairSnapshotInventory.ps1'
 $candidateSource = Join-Path $PSScriptRoot 'TestOnlyRepairSnapshot.cpp'
-foreach ($path in @($vcvars, $source, $testSource, $rawTestSource, $rawHeader, $descriptorTestSource, $descriptorHeader, $snapshotSource, $snapshotHeader, $snapshotTestSource, $snapshotInventoryTest, $candidateSource)) {
+$planTestSource = Join-Path $PSScriptRoot 'TestOnlyDescriptorPlanTests.cpp'
+foreach ($path in @($planTestSource, $vcvars, $source, $testSource, $rawTestSource, $rawHeader, $descriptorTestSource, $descriptorHeader, $snapshotSource, $snapshotHeader, $snapshotTestSource, $snapshotInventoryTest, $candidateSource)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or $path.IndexOfAny($badChars) -ge 0 -or $path -cmatch '[^\x20-\x7e]') { throw 'Missing or unsupported probe build input.' }
 }
 [IO.Directory]::CreateDirectory($output) | Out-Null
@@ -41,6 +42,8 @@ $snapshotTest = Join-Path $output 'OpcRepairSnapshotTests.exe'
 $snapshotTestObj = Join-Path $output 'OpcRepairSnapshotTests.obj'
 $candidateDll = Join-Path $output 'TestOnlyRepairSnapshot.dll'
 $candidateObj = Join-Path $output 'TestOnlyRepairSnapshot.obj'
+$planTest = Join-Path $output 'TestOnlyDescriptorPlanTests.exe'
+$planObj = Join-Path $output 'TestOnlyDescriptorPlanTests.obj'
 $candidateExports = Join-Path $output 'TestOnlyRepairSnapshot.exports.txt'
 $content = @"
 @echo off
@@ -61,6 +64,10 @@ if errorlevel 1 exit /b 1
 "$descriptorTest"
 if errorlevel 1 exit /b 1
 cl.exe /nologo /EHsc /O2 /W4 /WX /DUNICODE /D_UNICODE /c /Fo:"$snapshotObj" "$snapshotSource"
+if errorlevel 1 exit /b 1
+cl.exe /nologo /EHsc /O2 /W4 /WX /Fo:"$planObj" /Fe:"$planTest" "$planTestSource" /link /INCREMENTAL:NO
+if errorlevel 1 exit /b 1
+"$planTest"
 if errorlevel 1 exit /b 1
 cl.exe /nologo /EHsc /O2 /W4 /WX /DUNICODE /D_UNICODE /c /Fo:"$candidateObj" "$candidateSource"
 if errorlevel 1 exit /b 1

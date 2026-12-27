@@ -40,6 +40,8 @@ foreach ($name in @('BoundaryProbe.dll', 'TestOnlyRepairSnapshot.dll', 'OpcRepai
 & (Join-Path $PSScriptRoot '../installer/tests/Test-RepairSnapshotInventory.ps1') -Executable $Fixtures['OpcRepairSnapshotTests.exe']
 $Bindings = @(& $Fixtures['OpcRepairSnapshotTests.exe'] --manifest)
 if ($LASTEXITCODE -ne 0) { throw 'Cannot read TEST ONLY compiled repair bindings.' }
+$Seeds = @(& $Fixtures['OpcRepairSnapshotTests.exe'] --seed-manifest)
+if ($LASTEXITCODE -ne 0 -or $Seeds.Count -ne $Bindings.Count) { throw 'Cannot read reviewed descriptor owners and baseline bytes.' }
 $Cases = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../installer/acceptance-cases.json') -Raw | ConvertFrom-Json
 $Supported = @('lifecycle', 'rollback', 'foreign-registry', 'foreign-component', 'clients', 'shared-owner', 'descriptor-repair', 'descriptor-adversarial')
 if ($Cases.schema_version -ne 1 -or (($Cases.cases | Sort-Object) -join ',') -cne (($Supported | Sort-Object) -join ',') -or
@@ -102,7 +104,7 @@ try {
     # Link the real reader only in this disposable copy. The DLL DOES NOT prove
     # package/session trust and must never be published as a production guard.
     $registry = @(Read-WindowsMsiRecords $database 'SELECT `Registry`, `Root`, `Key`, `Name`, `Value`, `Component_` FROM `Registry`' @('Id', 'Root', 'Key', 'Name', 'Value', 'Component'))
-    $components = @(Read-WindowsMsiRecords $database 'SELECT `Component`, `Attributes` FROM `Component`' @('Id', 'Attributes'))
+    $components = @(Read-WindowsMsiRecords $database 'SELECT `Component`, `Attributes`, `ComponentId` FROM `Component`' @('Id', 'Attributes', 'Guid'))
     $transportNames = [Collections.Generic.List[string]]::new()
     $writerNames = [Collections.Generic.List[string]]::new()
     foreach ($binding in $Bindings) {
@@ -115,11 +117,12 @@ try {
             throw 'Descriptor Registry row has the wrong native component view.'
         }
         if (@(Read-WindowsMsiRecords $database "SELECT ``Property`` FROM ``Property`` WHERE ``Property`` = '$private'" @('Property')).Count) { throw 'TEST ONLY writer property already exists.' }
-        $baselineHex = $rows[0].Value.Substring(2)
-        Execute-Sql "INSERT INTO ``Property`` (``Property``, ``Value``) VALUES ('$private', '$baselineHex')"
-        Execute-Sql "UPDATE ``Registry`` SET ``Value`` = '#x[$private]' WHERE ``Registry`` = '$($rows[0].Id)'"
-        $updated = @(Read-WindowsMsiRecords $database "SELECT ``Value`` FROM ``Registry`` WHERE ``Registry`` = '$($rows[0].Id)'" @('Value'))
-        if ($updated.Count -ne 1 -or $updated[0].Value -cne "#x[$private]") { throw 'TEST ONLY binary writer representation differs from the intended Registry row.' }
+        # Only the four AppID permission literals are eligible. AuthenticationLevel stays in place.
+        # Move only verified rows out of this disposable copy. The DLL can add
+        # temporary rows with the same native owner for install/removal only.
+        $seed = "$arch|$key|$name|$($owner[0].Guid)|#x$($rows[0].Value.Substring(2).ToUpperInvariant())"
+        if ($seed -cnotin $Seeds) { throw 'Unexpected AppID descriptor owner or literal.' }
+        Execute-Sql "DELETE FROM ``Registry`` WHERE ``Registry`` = '$($rows[0].Id)'"
         $writerNames.Add($private)
         foreach ($view in @(@($public32, 2), @($public64, 18))) {
             $property, $type = $view
@@ -128,6 +131,11 @@ try {
             Execute-Sql "INSERT INTO ``AppSearch`` (``Property``, ``Signature_``) VALUES ('$property', '$locator')"
             $transportNames.Add($property)
         }
+    }
+    $remaining = @(Read-WindowsMsiRecords $database 'SELECT `Name` FROM `Registry`' @('Name'))
+    if ($remaining.Count -ne ($registry.Count - $Bindings.Count) -or
+        @($remaining | Where-Object { $_.Name -in @('AccessPermission', 'LaunchPermission') }).Count) {
+        throw 'A persistent descriptor writer remains or unrelated Registry rows were removed.'
     }
     # This switch exists only in the disposable candidate and enables the
     # deliberate post-AppSearch property corruption used by negative tests.
@@ -145,7 +153,7 @@ try {
     Add-TestBinary 'IcemTestSnapshot' $Fixtures['TestOnlyRepairSnapshot.dll']
     Execute-Sql 'INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES (''IcemTestSnapshotGuard'', 1, ''IcemTestSnapshot'', ''TestOnlyRepairSnapshot'')'
     Execute-Sql 'INSERT INTO `CustomAction` (`Action`, `Type`, `Source`, `Target`) VALUES (''IcemTestSnapshotTamper'', 1, ''IcemTestSnapshot'', ''TestOnlyTamperSnapshot'')'
-    Execute-Sql "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('IcemTestSnapshotGuard', 'Installed AND NOT (REMOVE = `"ALL`")', $snapshotSequence)"
+    Execute-Sql "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('IcemTestSnapshotGuard', '', $snapshotSequence)"
     Execute-Sql "INSERT INTO ``InstallExecuteSequence`` (``Action``, ``Condition``, ``Sequence``) VALUES ('IcemTestSnapshotTamper', 'Installed AND ICEM_TEST_TAMPER', $tamperSequence)"
     # Standard WiX sequencing may omit InstallExecute. Without it, a Type 19 at
     # 6550 fails before deferred changes run at InstallFinalize: not a rollback test.
@@ -217,7 +225,13 @@ function Invoke-Msi([string[]] $arguments, [string] $phase, [int] $expected) {
             if (-not [regex]::IsMatch($text, 'ICEM_BOUNDARY_PROPERTY characters=\d+;literalMatch=1')) { throw "$phase did not preserve the raw quoted MSI property through the DLL API." }
             if (-not [regex]::IsMatch($text, 'ICEM_BOUNDARY_RESTRICTED mediumSameSid=1;adminEnabled=0;openStatus=(?:\d+,){5}\d+(?![\d,])')) { throw "$phase lacks complete restricted-token process access evidence." }
             if ([regex]::Matches($text, 'ICEM_BOUNDARY_REG index=').Count -lt 8) { throw "$phase lacks both registry views for both fixed AppIDs." }
-            if (@($arguments | Where-Object { $_ -cmatch '^/f[a-z]+$' }).Count) { Assert-SharedOpcSnapshotAcceptedLog $text }
+            if (@($arguments | Where-Object { $_ -cmatch '^/f[a-z]+$' -or $_ -ceq 'REINSTALL=ALL' }).Count) {
+                Assert-SharedOpcSnapshotAcceptedLog $text
+            } elseif ('/i' -cin $arguments) {
+                if (-not $text.Contains('ICEM_TEST_DCOM_INSTALL')) { throw 'Fresh installation did not schedule DCOM literals.' }
+            } elseif ('/x' -cin $arguments) {
+                if (-not $text.Contains('ICEM_TEST_DCOM_REMOVE')) { throw 'Uninstall skipped DCOM component ownership.' }
+            }
             if ('/qb!-' -cin $arguments -and -not [regex]::IsMatch($text, '(?m)^Property\([CS]\): UILevel = 3\r?$')) { throw "$phase did not log basic UI level." }
         }
     } finally { $process.Dispose() }
@@ -419,6 +433,10 @@ try {
             Damage-RepairResources
             Invoke-Msi @('/fomus', ('"' + $Candidate + '"'), '/qb!-') 'descriptor-basic-ui-repair' 0
             Equal-Snapshot $customized (Snapshot 'descriptor-basic-ui-repaired') 'Basic UI repair with customized AppID permissions'
+            Damage-RepairResources
+            # Positive /i reinstall complements the property-tamper cases below.
+            Invoke-Msi @('/i', ('"' + $Candidate + '"'), 'REINSTALL=ALL', 'REINSTALLMODE=omus') 'descriptor-reinstall' 0
+            Equal-Snapshot $customized (Snapshot 'descriptor-reinstalled') 'Reinstall with customized AppID permissions'
             Damage-RepairResources
             $null = Snapshot 'descriptor-force-damaged'
             Invoke-Msi @('/famus', ('"' + $Candidate + '"')) 'descriptor-force-repair' 0

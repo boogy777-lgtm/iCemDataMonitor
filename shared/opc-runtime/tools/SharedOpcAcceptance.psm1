@@ -93,8 +93,12 @@ function Assert-SharedOpcSnapshotAcceptedLog([string] $Log) {
     $ended = [regex]::Match($Log, '(?m)^Action ended [^\r\n]*: IcemTestSnapshotGuard\. Return value 1\.\r?$')
     $initialize = [regex]::Match($Log, '(?m)^Action start [^\r\n]*: InstallInitialize\.\r?$')
     $marker = $Log.IndexOf('ICEM_TEST_SNAPSHOT_VALIDATED', [StringComparison]::Ordinal)
+    $untouched = $Log.IndexOf('ICEM_TEST_DCOM_REPAIR_NO_ROWS', [StringComparison]::Ordinal)
     if (-not $start.Success -or -not $ended.Success -or -not $initialize.Success -or
-        $marker -lt $start.Index -or $marker -ge $ended.Index -or $ended.Index -ge $initialize.Index) {
+        $marker -lt $start.Index -or $marker -ge $ended.Index -or $ended.Index -ge $initialize.Index -or
+        $untouched -le $marker -or $untouched -ge $ended.Index -or
+        $Log -match 'ICEM_TEST_DCOM_(INSTALL|REMOVE)' -or
+        $Log -match '(?im)Executing op: Reg(Add|Remove|Delete)Value\(.*Name=(Access|Launch)Permission[,)]') {
         throw 'Not a verified snapshot acceptance before InstallInitialize.'
     }
 }

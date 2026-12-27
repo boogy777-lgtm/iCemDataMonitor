@@ -6,6 +6,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $inventory = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../native-runtime-inventory.json') -Raw | ConvertFrom-Json -AsHashtable
 $expected = [Collections.Generic.List[string]]::new()
+$seeds = [Collections.Generic.List[string]]::new()
 foreach ($component in $inventory.components) {
     foreach ($row in $component.registry) {
         foreach ($value in $row.values) {
@@ -14,7 +15,9 @@ foreach ($component in $inventory.components) {
                     $row.key -cnotmatch '^SOFTWARE\\Classes\\AppID\\\{[0-9A-F-]{36}\}$') {
                     throw 'Unreviewed native AppID security ownership.'
                 }
-                $expected.Add("$($component.arch)|$($row.key)|$($value.name)")
+                $identity = "$($component.arch)|$($row.key)|$($value.name)"
+                $expected.Add($identity)
+                $seeds.Add("$identity|$($component.guid)|#x$($value.value)")
             }
         }
     }
@@ -44,6 +47,24 @@ function Assert-Bindings([string[]] $rows, [string[]] $required) {
 $rows = @(& $Executable --manifest)
 if ($LASTEXITCODE -ne 0) { throw 'Compiled snapshot manifest failed.' }
 Assert-Bindings $rows $expected.ToArray()
+$compiledSeeds = @(& $Executable --seed-manifest)
+if ($LASTEXITCODE -ne 0) { throw 'Compiled descriptor seeds unavailable.' }
+function Assert-Seeds([string[]] $compiled) {
+    if ($compiled.Count -ne $seeds.Count -or
+        (($compiled | Sort-Object) -join "`n") -cne (($seeds | Sort-Object) -join "`n")) {
+        throw 'Compiled AppID owners or baseline literals differ from native inventory.'
+    }
+}
+Assert-Seeds $compiledSeeds
+foreach ($index in @(3, 4)) {
+    $changed = [string[]]$compiledSeeds.Clone()
+    $fields = $changed[0].Split('|')
+    $fields[$index] = if ($index -eq 3) { '{00000000-0000-0000-0000-000000000000}' } else { '#x00' }
+    $changed[0] = $fields -join '|'
+    $rejected = $false
+    try { Assert-Seeds $changed } catch { $rejected = $true }
+    if (-not $rejected) { throw 'AppID owner or literal mutation accepted.' }
+}
 
 # Prove that the completeness check rejects omissions, duplicates, view drift
 # and public/private property aliasing instead of only accepting this fixture.

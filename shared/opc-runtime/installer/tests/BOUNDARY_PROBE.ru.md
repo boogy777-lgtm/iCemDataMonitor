@@ -72,18 +72,51 @@ registry DACL, package/session/host/module/source provenance или невозм
 изменение не исключаются этими тестами; связывать результат с writer до
 доказательства trust boundary небезопасно.
 
-Подготовлен отдельный `TestOnlyRepairSnapshot.cpp`: после проверок disposable
-GitHub-hosted/admin harness встраивает его с настоящим reader **только в копию**
-MSI и временно связывает native `Registry` rows с private hex properties.
-Тот же harness проверяет исходные compiled rows, view компонентов и новую форму
-`#x[private]`; он планирует `/fomus`, `/famus`, basic UI, независимые клиенты,
-rollback и pre-`InstallInitialize` отказ на property tamper, missing/empty/type,
-malformed SD и HKCU decoy. Это эксперимент для проверки MSI-механики, не
-реализованная package policy и не доверенный guard: active database, host,
-module, source и unsupported transforms он не проверяет. До фактического
-завершения нового hosted run все перечисленные integration results — **не
-проверены**, даже если локальные fake-API fixtures проходят. Production MSI
-по-прежнему author-ит исходные baseline values и не содержит эту DLL.
+## Кандидат TEST ONLY без перезаписи при восстановлении
+
+Изолированная копия MSI использует временные строки Windows Installer.
+Выборка охватывает только четыре значения `AccessPermission` и `LaunchPermission`
+двух AppID. Строки `AuthenticationLevel`, 18 файловых компонентов и их GUID
+сохраняются. Прежняя схема переноса в `#x[private]` исключена из копии.
+Production MSI по-прежнему содержит исходные постоянные значения, первичная
+установка заблокирована.
+
+Перед изменением копии `Test-SharedOpcRuntime.ps1` сверяет вывод
+`--seed-manifest` с native inventory и фактическими таблицами MSI. Для каждой
+строки должны совпасть AppID, имя, разрядность, GUID владельца и байты baseline.
+Сценарий удаляет четыре проверенные строки только из этой копии и проверяет
+число оставшихся записей и отсутствие постоянных строк разрешений.
+Новый AppID или изменение владельца требуют согласованных изменений inventory,
+`RepairBindings` и `TestOnlyDescriptorSeeds.h`. Тесты отклоняют пропуски,
+подмену GUID и замену байтов.
+
+Перед `InstallInitialize` действие `IcemTestSnapshotGuard` проверяет состояние
+единственной функции `SharedRuntime` и каждого владельца. Неизвестные сочетания
+и ошибки API прерывают транзакцию.
+
+| Переход | Действие копии MSI |
+| --- | --- |
+| Первичная установка | Проверить отсутствие AppID в обеих проекциях HKLM. Добавить временные строки с фиксированными значениями из сборки и исходными владельцами. |
+| Восстановление | Сверить снимки AppSearch с независимым чтением HKLM и между собой. При ошибке прервать установку. Для этих разрешений в таблицу `Registry` не добавляется ни одной строки. |
+| Полное удаление | Добавить временные строки только для компонентов, назначенных к удалению. При сохранении владельца Windows Installer управляет общими ресурсами. |
+
+[Правила временных строк MSI](https://learn.microsoft.com/en-us/windows/win32/api/msiquery/nf-msiquery-msiviewmodify),
+[WriteRegistryValues](https://learn.microsoft.com/en-us/windows/win32/msi/writeregistryvalues-action)
+и [RemoveRegistryValues](https://learn.microsoft.com/en-us/windows/win32/msi/removeregistryvalues-action)
+определяют механизм. Тест без Windows проверяет 64 сочетания состояний функции
+и 1 024 сочетания с состоянием компонента. Он не вызывает MSI. Для закрытой
+матрицы оставлены сравнение полного снимка, повреждение собственных ресурсов,
+`/fomus`, `/famus`, basic UI, клиенты x86/x64, rollback, shared-owner и
+отрицательные проверки до `InstallInitialize`. Добавлен успешный по ожиданию
+сценарий `/i REINSTALL=ALL REINSTALLMODE=omus`. Лог восстановления должен
+подтверждать ветку без временных строк и отсутствие операций записи разрешений.
+
+Новая матрица ещё не пройдена. Работа временных строк, возврат состояний
+владельцев на разных версиях Windows Installer, права процесса, целостность
+активной базы, конкурентные изменения и доверие к пакету требуют проверки.
+Прежний отказ `descriptor-repair` остаётся открытым. Результат тестовой копии
+не даёт разрешения на изменение production MSI.
+
 Negative property cases используют `/i` + `REINSTALL=ALL REINSTALLMODE=omus`:
 по [документации Microsoft](https://learn.microsoft.com/en-us/windows/win32/msi/command-line-options)
 `/f` игнорирует свойства командной строки. Прямые `/fomus` и `/famus` остаются

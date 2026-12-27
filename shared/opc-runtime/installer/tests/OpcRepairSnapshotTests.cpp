@@ -7,6 +7,7 @@
 #include <sddl.h>
 
 #include "../OpcRepairSnapshot.h"
+#include "TestOnlyDescriptorSeeds.h"
 
 #include <algorithm>
 #include <array>
@@ -161,6 +162,15 @@ static UINT WINAPI FakeMsiGetPropertyW(MSIHANDLE install, LPCWSTR name, LPWSTR b
 }
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--seed-manifest") == 0) {
+        for (std::size_t i = 0; i < IcemOpc::RepairBindingCount; ++i) {
+            const auto& binding = IcemOpc::RepairBindings[i];
+            const auto& seed = IcemOpcTest::Seeds[i];
+            std::wcout << (binding.writerView == KEY_WOW64_32KEY ? L"x86" : L"x64") << L'|'
+                       << binding.key << L'|' << binding.value << L'|' << seed.owner << L'|' << seed.literal << L'\n';
+        }
+        return 0;
+    }
     if (argc == 2 && std::strcmp(argv[1], "--manifest") == 0) {
         for (const auto& binding : IcemOpc::RepairBindings) {
             if (binding.writerView != KEY_WOW64_32KEY && binding.writerView != KEY_WOW64_64KEY) return 1;

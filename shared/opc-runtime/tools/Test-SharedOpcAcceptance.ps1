@@ -26,6 +26,7 @@ Action ended 10:00:00: IcemTestSnapshotGuard. Return value 3.
 $snapshotAccepted = @'
 Action start 10:00:00: IcemTestSnapshotGuard.
 MSI (s) (00:00) [10:00:00:100]: ICEM_TEST_SNAPSHOT_VALIDATED
+MSI (s) (00:00) [10:00:00:101]: ICEM_TEST_DCOM_REPAIR_NO_ROWS
 Action ended 10:00:00: IcemTestSnapshotGuard. Return value 1.
 Action start 10:00:01: InstallInitialize.
 '@
@@ -136,6 +137,11 @@ Rejected $snapshotCheck $snapshotRefusal.Replace('Return value 3.', 'Return valu
 Rejected $snapshotCheck ($snapshotRefusal + "`nAction start 10:00:01: InstallInitialize.")
 Rejected $snapshotCheck ([string]::Join("`n", $snapshotRefusal.Split("`n")[2..0]))
 Rejected $snapshotSuccessCheck $snapshotRefusal
+Rejected $snapshotSuccessCheck $snapshotAccepted.Replace('ICEM_TEST_DCOM_REPAIR_NO_ROWS', 'OTHER_MESSAGE')
+Rejected $snapshotSuccessCheck ($snapshotAccepted + "`nICEM_TEST_DCOM_INSTALL")
+Rejected $snapshotSuccessCheck ($snapshotAccepted + "`nICEM_TEST_DCOM_REMOVE")
+Rejected $snapshotSuccessCheck ($snapshotAccepted + "`nExecuting op: RegAddValue(Name=LaunchPermission,Value=...)")
+Rejected $snapshotSuccessCheck ($snapshotAccepted + "`nExecuting op: RegRemoveValue(Name=AccessPermission)")
 Rejected $snapshotSuccessCheck $snapshotAccepted.Replace('ICEM_TEST_SNAPSHOT_VALIDATED', 'OTHER_MESSAGE')
 Rejected $snapshotSuccessCheck $snapshotAccepted.Replace('Return value 1.', 'Return value 3.')
 Rejected $snapshotSuccessCheck ("Action start 10:00:00: InstallInitialize.`n" + $snapshotAccepted.Replace('Action start 10:00:01: InstallInitialize.', ''))

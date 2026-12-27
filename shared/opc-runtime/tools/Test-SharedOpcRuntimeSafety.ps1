@@ -86,17 +86,28 @@ function Assert-CandidateIsolation([string] $production, [string] $fixture, [str
     $copy = $fixture.IndexOf('Copy-Item -LiteralPath $Msi -Destination $Candidate', [StringComparison]::Ordinal)
     $insert = $fixture.IndexOf("Add-TestBinary 'IcemTestSnapshot'", [StringComparison]::Ordinal)
     $privacy = $fixture.IndexOf('Assert-SharedOpcPrivateCi ', [StringComparison]::Ordinal)
+    $tamper = $source.IndexOf('UINT __stdcall TestOnlyTamperSnapshot(', [StringComparison]::Ordinal)
+    $delete = $fixture.IndexOf('DELETE FROM ``Registry`` WHERE ``Registry``', [StringComparison]::Ordinal)
     if ($production.Contains('IcemTestSnapshot', [StringComparison]::Ordinal) -or
+        $production.Contains('TestOnlyDescriptor', [StringComparison]::Ordinal) -or
         $production.Contains('TestOnlyRepairSnapshot', [StringComparison]::Ordinal) -or
-        $privacy -lt 0 -or $copy -le $privacy -or $insert -le $copy -or
+        $privacy -lt 0 -or $copy -le $privacy -or $insert -le $copy -or $delete -le $copy -or
+        $fixture.Contains('#x[$private]', [StringComparison]::Ordinal) -or
+        $tamper -lt 0 -or $source.Substring(0, $tamper) -match '\bMsiSetPropertyW\s*\(' -or
+        $source -notmatch '\bMSIMODIFY_INSERT_TEMPORARY\b' -or
+        $source -notmatch '\bICEM_TEST_DCOM_REPAIR_NO_ROWS\b' -or
         -not $source.Contains('TEST ONLY', [StringComparison]::Ordinal) -or
         $source -notmatch '\bReadRepairSnapshot\s*\(' -or $source -notmatch '\bMsiSetPropertyW\s*\(' -or
         $source -match '\b(RegSet|RegCreate|RegDelete|AdjustTokenPrivileges|WriteProcessMemory)\w*\s*\(') {
-        throw 'Snapshot writer fixture must remain test-only and confined to the disposable MSI copy.'
+        throw 'The descriptor fixture and temporary rows must stay confined to the disposable MSI copy.'
     }
 }
 Assert-CandidateIsolation $productionSources $fixtureSource $candidateSource
 $negativeCandidates = @(
+    [pscustomobject]@{ production = $productionSources; fixture = ($fixtureSource + '#x[$private]'); source = $candidateSource }
+    [pscustomobject]@{ production = $productionSources; fixture = $fixtureSource; source = ('MsiSetPropertyW(' + $candidateSource) }
+    [pscustomobject]@{ production = $productionSources; fixture = $fixtureSource; source = $candidateSource.Replace('MSIMODIFY_INSERT_TEMPORARY', 'MSIMODIFY_INSERT') }
+    [pscustomobject]@{ production = $productionSources; fixture = $fixtureSource.Replace('DELETE FROM ``Registry``', 'OTHER'); source = $candidateSource }
     [pscustomobject]@{ production = ($productionSources + 'IcemTestSnapshot'); fixture = $fixtureSource; source = $candidateSource }
     [pscustomobject]@{ production = $productionSources; fixture = ("Add-TestBinary 'IcemTestSnapshot'" + $fixtureSource); source = $candidateSource }
     [pscustomobject]@{ production = $productionSources; fixture = $fixtureSource; source = ($candidateSource + '; RegSetValueExW(') }
