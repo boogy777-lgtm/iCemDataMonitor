@@ -28,7 +28,7 @@ mod console;
 #[cfg(windows)]
 pub use console::{
     ConsoleControl, console_diagnostic, console_restored, console_state, console_visible,
-    inherited_console_visible,
+    inherited_console_state, inherited_console_visible,
 };
 
 #[cfg(windows)]

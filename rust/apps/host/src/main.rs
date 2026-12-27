@@ -803,9 +803,11 @@ fn main() -> ExitCode {
 
     #[cfg(windows)]
     let console_device = match icem_windows_native::ConsoleControl::install_visible(
-        std::env::var_os("ICEM_HOST_CONSOLE_VISIBLE").is_some_and(|v| v == "1")
-            || (!arguments.iter().any(|a| a == "--autostart")
-                && icem_windows_native::inherited_console_visible()),
+        icem_platform_windows::console::startup_visible(
+            arguments.iter().any(|a| a == "--autostart"),
+            std::env::var_os("ICEM_HOST_CONSOLE_VISIBLE").as_deref(),
+            icem_windows_native::inherited_console_state,
+        ),
     ) {
         Ok(device) => device,
         Err(error) => {

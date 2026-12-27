@@ -29,6 +29,33 @@ pub const fn decide(presence: Presence, visible: bool) -> Action {
         (Presence::Hidden, false) | (Presence::Visible, false) => Action::Hide,
     }
 }
+/// A restart carries the previous window state, including an explicit hide.
+/// On a manual launch a new conhost can publish its HWND before its first show.
+/// Probe only while that window exists. No extra wait for tray or headless starts.
+pub fn startup_visible(
+    autostart: bool,
+    restart: Option<&std::ffi::OsStr>,
+    mut inherited: impl FnMut() -> Option<bool>,
+) -> bool {
+    use std::time::{Duration, Instant};
+    match restart.and_then(std::ffi::OsStr::to_str) {
+        Some("1") => return true,
+        Some("0") => return false,
+        _ if autostart => return false,
+        _ => {}
+    }
+    let deadline = Instant::now() + Duration::from_millis(500);
+    loop {
+        match inherited() {
+            Some(true) => return true,
+            Some(false) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => return false,
+        }
+    }
+}
+
 /// Native effects only. Test devices inject nondeterministic window/OS outcomes.
 pub trait Device {
     fn probe(&self) -> Presence;
