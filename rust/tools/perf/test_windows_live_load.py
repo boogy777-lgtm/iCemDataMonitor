@@ -1,6 +1,7 @@
 import struct
 import unittest
 
+import windows_live_load as load
 from windows_live_load import check_values, fields, read_initial_com, wait_for_initial_com, web_values
 
 
@@ -9,6 +10,13 @@ def frame(payload, flag=0):
 
 
 class LiveLoadValidation(unittest.TestCase):
+    def test_child_deadlines_span_the_full_measurement_budget(self):
+        # The sampler wait starts *after* collecting the consumer futures.
+        self.assertGreater(load.HOST_LIFETIME_S, load.HOST_READY_S + load.WORKLOAD_S + load.SAMPLER_WAIT_S)
+        self.assertGreater(load.WRITER_LIFETIME_S,
+                           load.WRITER_READY_S + load.RETENTION_TIMEOUT_S + load.HOST_LIFETIME_S)
+        self.assertLessEqual(load.WRITER_LIFETIME_S, 120)  # safe Rust writer maximum
+
     def test_initial_zero_mirror_can_warm_up_before_measurement(self):
         now = [0.0]
         values = iter([0, 0, 123])
