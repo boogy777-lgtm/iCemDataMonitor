@@ -132,7 +132,7 @@ function New-WindowsArchive {
             addin_directory = $Plan.addin_directory
             target = $Plan.target; profile = 'release'; crt = 'static'; readiness = 'development'
             binaries = $Plan.binaries; files = $Files
-            note = 'File hashes exclude this manifest. Hardware/UI/MSI parity and Authenticode signing are separate acceptance gates.'
+            note = 'File hashes exclude this manifest. Hardware/UI/installer parity and Authenticode signing are separate acceptance gates.'
         }
         [IO.File]::WriteAllText((Join-Path $Stage 'release-manifest.json'), ($Manifest | ConvertTo-Json -Depth 8))
         if ((Test-WindowsPayload $Stage).ordinal_identity_provider -cne $OrdinalProvider) { throw 'Staged ordinal identity provider mismatch' }

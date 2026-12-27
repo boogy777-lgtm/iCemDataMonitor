@@ -261,7 +261,7 @@ class RoutingTests(unittest.TestCase):
             'rust/tools/Build-WindowsRelease.ps1': (
                 "if (-not $OutputDirectory) { $OutputDirectory = 'dist/rust' }",
                 '$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory, $RepositoryRoot)'),
-            'rust/tools/Build-WindowsMsi.ps1': (
+            'rust/tools/Build-WindowsInno.ps1': (
                 'if (-not $OutputDirectory) { $OutputDirectory = Split-Path $Archive -Parent }',
                 '$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory, $RepositoryRoot)'),
             'rust/installer/WindowsPayload.psm1': (
@@ -274,10 +274,9 @@ class RoutingTests(unittest.TestCase):
                 'gh release create "$env:GITHUB_REF_NAME" $msi "$msi.sha256" $setup "$setup.sha256" dist/legacy/SHA256SUMS.txt'),
             '.github/workflows/rust-windows-release.yml': (
                 'Join-Path (Split-Path $PWD -Parent) "dist/rust/iCemDataMonitor-rust-dev-$env:ICEM_RELEASE_VERSION-windows-x64.zip"',
-                'Join-Path (Split-Path $PWD -Parent) "dist/rust/iCemDataMonitor-rust-dev-$env:ICEM_RELEASE_VERSION-windows-x64.msi"',
-                'dist/rust/*.msi', 'dist/rust/*.msi.sha256',
-                'dist/rust/*-Setup.exe', 'dist/rust/*-Setup.exe.sha256',
-                '$Msi $Checksum $Setup $SetupChecksum --repo',
+                'Join-Path (Split-Path $PWD -Parent) "dist/rust/iCemDataMonitor-rust-dev-$env:ICEM_RELEASE_VERSION-windows-x64-Setup.exe"',
+                'dist/rust/iCemDataMonitor-rust-dev-${{ env.ICEM_RELEASE_VERSION }}-windows-x64-Setup.exe.sha256',
+                '$Setup $SetupChecksum --repo',
                 'path: dist/rust', 'Join-Path $PWD "dist/rust/$Name"'),
         }
         for path, fragments in expected.items():
@@ -357,24 +356,27 @@ class RoutingTests(unittest.TestCase):
         self.assertIn('cancel-in-progress: false', release)
         self.assertIn('group: rust-windows-release-manual', release)
         packaging = (workflows / 'rust-installer-contracts.yml').read_text(encoding='utf-8')
-        for command in ('Test-WindowsPackaging.ps1', 'Test-WindowsInstaller.ps1', 'if: always()', 'installer-contract-evidence'):
+        for command in ('Test-WindowsInno.ps1', 'Test-WindowsPackaging.ps1', 'Test-WindowsInstaller.ps1', 'if: always()', 'installer-contract-evidence'):
             self.assertIn(command, packaging)
 
     def test_setup_delivery_is_independent_of_other_application_build(self):
         workflows = ROOT / '.github/workflows'
         rust = (workflows / 'rust-windows-release.yml').read_text(encoding='utf-8')
         legacy = (workflows / 'release.yml').read_text(encoding='utf-8')
-        for forbidden in ('legacy-build.yml', 'CI.slnf', 'installer/build-msi.ps1'):
+        for forbidden in ('legacy-build.yml', 'CI.slnf', 'installer/build-msi.ps1', '.msi', 'Test-WindowsMsiUpgrade'):
             self.assertNotIn(forbidden, rust)
         for forbidden in ('rust-migration.yml', 'Build-WindowsRelease.ps1', 'cargo '):
             self.assertNotIn(forbidden, legacy)
-        for workflow, loop in ((rust, 'foreach ($File in @($Msi, $Setup))'),
-                               (legacy, 'foreach ($file in @($msi, $setup))')):
-            self.assertIn(loop, workflow)
-            self.assertIn('.sha256").Split(\' \')[0] -ine (Get-FileHash -LiteralPath', workflow)
+        self.assertIn('foreach ($file in @($msi, $setup))', legacy)
+        self.assertIn("Get-Content -Raw -LiteralPath", legacy)
+        self.assertIn('ReadAllText($SetupChecksum).TrimEnd() -cne "$Hash  $Name"', rust)
+        self.assertIn('check_msi_compatibility: false', rust)
+        for workflow in (legacy, rust):
             self.assertIn('no mutation retry or overwrite.', workflow)
         builder = (ROOT / 'rust/tools/Build-WindowsRelease.ps1').read_text(encoding='utf-8')
-        self.assertIn("'shared/installer/tools/Build-WindowsSetup.ps1'", builder)
+        self.assertIn("'Build-WindowsInno.ps1'", builder)
+        self.assertNotIn("Build-WindowsMsi.ps1", builder)
+        self.assertNotIn("Build-WindowsSetup.ps1", builder)
         self.assertNotIn('CI.slnf', builder)
         packaging = (workflows / 'rust-installer-contracts.yml').read_text(encoding='utf-8')
         self.assertIn('run: ../shared/installer/tools/Test-WindowsSetupBuild.ps1', packaging)
@@ -405,7 +407,6 @@ class RoutingTests(unittest.TestCase):
         consumers = {
             '.github/workflows/release.yml': 'shared/installer/tools/Build-WindowsSetup.ps1',
             '.github/workflows/rust-installer-contracts.yml': '../shared/installer/tools/Test-WindowsSetupBuild.ps1',
-            'rust/tools/Build-WindowsRelease.ps1': 'shared/installer/tools/Build-WindowsSetup.ps1',
         }
         for path, fragment in consumers.items():
             with self.subTest(consumer=path):

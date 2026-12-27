@@ -242,6 +242,9 @@ fn options() -> Result<Options, String> {
     } else {
         1502
     };
+    if autostart && bind.is_none() {
+        bind = station_network::installed_modbus(port)?;
+    }
     let bind = station_network::modbus(has_config, port, bind)?;
     if duration > 3_600_000 {
         return Err("duration must be 0..3600000 ms (0 = until lifecycle stop)".into());

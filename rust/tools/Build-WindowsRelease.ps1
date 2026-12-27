@@ -6,6 +6,7 @@ param(
     [string] $Version,
     [string] $OutputDirectory,
     [string] $AddinDirectory,
+    [string] $CompilerPath,
     [ValidateSet('icu-19045', 'icu-26100', IgnoreCase = $false)]
     [string] $OrdinalProvider = 'icu-19045'
 )
@@ -38,6 +39,7 @@ try {
         $AddinDirectory = $AddinWork
     }
     $null = Test-LegacyAddinBundle $AddinDirectory $RepositoryRoot
+    $Iscc = & (Join-Path $PSScriptRoot 'Resolve-InnoCompiler.ps1') -CompilerPath $CompilerPath
     & rustup show
     if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain installation failed.' }
     & rustup target add $Plan.target
@@ -66,9 +68,8 @@ try {
     $Result = New-WindowsArchive -RepositoryRoot $RepositoryRoot -BinaryDirectory $Built -AddinDirectory $AddinDirectory -OutputDirectory $OutputDirectory -Version $Version -Commit $Commit.Trim() -Compiler $Compiler -OrdinalProvider $OrdinalProvider
     Write-Host "Windows x64 archive: $($Result.archive)"
     Write-Host "SHA256: $($Result.sha256)"
-    $Installer = & (Join-Path $PSScriptRoot 'Build-WindowsMsi.ps1') -Archive $Result.archive -OutputDirectory $OutputDirectory
-    $Setup = & (Join-Path $RepositoryRoot 'shared/installer/tools/Build-WindowsSetup.ps1') -Msi $Installer.msi -OutputDirectory $OutputDirectory
-    return [pscustomobject]@{ archive = $Result.archive; msi = $Installer.msi; checksum = $Installer.checksum; setup = $Setup.setup; setup_checksum = $Setup.checksum; version = $Version; ordinal_identity_provider = $OrdinalProvider }
+    $Setup = & (Join-Path $PSScriptRoot 'Build-WindowsInno.ps1') -Archive $Result.archive -OutputDirectory $OutputDirectory -CompilerPath $Iscc
+    return [pscustomobject]@{ archive = $Result.archive; archive_checksum = $Result.checksum; setup = $Setup.setup; setup_checksum = $Setup.checksum; version = $Version; ordinal_identity_provider = $OrdinalProvider }
 } finally {
     [Environment]::SetEnvironmentVariable('CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS', $SavedFlags)
     if ($AddinWork -and (Test-Path -LiteralPath $AddinWork)) { Remove-Item -LiteralPath $AddinWork -Recurse -Force }

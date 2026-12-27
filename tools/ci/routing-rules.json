@@ -79,6 +79,7 @@
         "shared/icem-addin/**",
         "rust/installer/**",
         "rust/tools/Build-Windows*.ps1",
+        "rust/tools/Resolve-InnoCompiler.ps1",
         "rust/tools/WindowsPackagingFixture.psm1",
         "rust/tools/Test-Windows*.ps1"
       ],
