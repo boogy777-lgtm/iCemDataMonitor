@@ -59,11 +59,12 @@ impl TelemetryService for Rpc {
                 opc_da: layers.opc_da,
                 set_as_default: layers.set_as_default,
                 sniffer: layers.sniffer.as_ref().is_some_and(|s| s.running),
-                // A dormant owner can open Npcap on demand without a live device handle.
+                // A registered owner can start a dormant adapter or cancel
+                // automatic retries on a failed one. Running is reported separately.
                 sniffer_available: layers
                     .sniffer
                     .as_ref()
-                    .is_some_and(|s| s.available || (!s.enabled && s.state == "PAUSED")),
+                    .is_some_and(|s| s.available || matches!(s.state.as_str(), "PAUSED" | "FAULT")),
                 last_error: if layers.last_error.is_empty() {
                     layers
                         .sniffer

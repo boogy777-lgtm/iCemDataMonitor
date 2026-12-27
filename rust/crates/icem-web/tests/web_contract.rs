@@ -433,6 +433,7 @@ async fn sniffer_actual_status_summary_and_layer_rpc_use_the_host_owner() -> Tes
         (true, false, "PAUSED"),
         (false, false, "PAUSED"),
         (false, false, "FAULT"),
+        (false, false, "STOPPED"),
     ] {
         h.state.set_sniffer(Some(icem_web::HostSniffer {
             available,
@@ -454,7 +455,7 @@ async fn sniffer_actual_status_summary_and_layer_rpc_use_the_host_owner() -> Tes
             .ok_or("layers")?;
         assert_eq!(
             (layers.sniffer_available, layers.sniffer),
-            (available || state == "PAUSED", running)
+            (available || matches!(state, "PAUSED" | "FAULT"), running)
         );
         assert_eq!(layers.last_error.is_empty(), available);
         let (_, body) = h.get("/api/status/summary").await?;

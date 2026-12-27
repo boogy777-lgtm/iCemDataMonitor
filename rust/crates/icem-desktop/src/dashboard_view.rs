@@ -402,8 +402,12 @@ impl Monitor {
         let layers = self.model.host_display();
         root = root
             .child(format!(
-                "Modbus: {} · Web: {} · Сниффер: {} · OPC: {}",
-                layers.modbus, layers.web, layers.sniffer, layers.opc_da
+                "OPC UA {} · OPC DA {} · MQTT {}",
+                layers.opc_ua, layers.opc_da, layers.mqtt
+            ))
+            .child(format!(
+                "Modbus {} · Сниффер {} · Web при запуске {}",
+                layers.modbus, layers.sniffer, layers.web
             ))
             .child(layers.last_error)
             .child(format!(

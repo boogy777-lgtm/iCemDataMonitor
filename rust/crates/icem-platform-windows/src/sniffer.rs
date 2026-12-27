@@ -126,11 +126,13 @@ impl<D: CaptureDevice> Capture<D> {
     }
     /// A failed operation does not change the processing plan. No mutation retry.
     pub fn toggle(&mut self) -> Result<(), String> {
-        if self.stopped || (self.status.enabled && !self.status.available) {
+        if self.stopped || self.status.state == State::Starting {
             return Err("sniffer capture is unavailable".into());
         }
         if self.status.enabled {
-            self.device.close();
+            if self.status.available {
+                self.device.close();
+            }
             self.status.available = false;
             self.status.enabled = false;
             self.status.state = State::Paused;

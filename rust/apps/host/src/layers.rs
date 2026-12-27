@@ -67,10 +67,16 @@ fn apply<D: CaptureDevice>(
     {
         let plan = web.layers()?;
         let mut updated = settings.clone();
-        updated.modbus_on = i32::from(plan.modbus_bound);
-        updated.web_on = i32::from(plan.web);
-        if let Some(sniffer) = plan.sniffer {
-            updated.lansniffer_on = i32::from(sniffer.enabled);
+        // A temporary CLI listener or a previous failed save is not an
+        // operator request to enable another service at the next boot.
+        match layer {
+            LayerKind::Modbus => updated.modbus_on = i32::from(plan.modbus_bound),
+            LayerKind::Web => updated.web_on = i32::from(plan.web),
+            LayerKind::LanSniffer => {
+                updated.lansniffer_on =
+                    i32::from(plan.sniffer.ok_or("sniffer state unavailable")?.enabled);
+            }
+            LayerKind::OpcDa => return Ok(()),
         }
         std::fs::write(path, updated.render())?;
         *settings = updated;
@@ -89,7 +95,14 @@ pub fn publish_sniffer<D: CaptureDevice>(
             enabled: status.enabled,
             state: status.state.name().into(),
             adapter: status.adapter,
-            last_error: status.last_error,
+            last_error: if status.state == State::Fault {
+                format!(
+                    "LAN sniffer: {}. Для отмены повторных попыток нажмите переключатель.",
+                    status.last_error
+                )
+            } else {
+                status.last_error
+            },
             total_frames: status.total_frames,
             ace_frames: status.ace_frames,
             distinct_macs: status.distinct_macs,
@@ -223,12 +236,26 @@ mod tests {
         let address = f.server.as_ref().ok_or("no listener")?.local_addr();
         assert!(TcpStream::connect(address).is_ok());
         assert!(f.web.layers()?.modbus_bound);
-        assert_eq!(f.saved()?.web_on, 0); // aggregate plan, not just the latest arm
+        assert_eq!(f.saved()?.web_on, 1); // unrelated toggle never retries a failed save
         assert_eq!(f.saved()?.modbus_on, 1);
         f.toggle(LayerKind::Modbus)?;
         assert!(!f.web.layers()?.modbus_bound);
         assert_eq!(f.saved()?.modbus_on, 0);
         assert!(TcpListener::bind(address).is_ok());
+        Ok(())
+    }
+    #[test]
+    fn temporary_web_bind_is_not_saved_by_the_modbus_switch() -> TestResult {
+        let mut f = Fixture::new(true, false)?;
+        let (path, settings) = f.station.as_mut().ok_or("missing station")?;
+        settings.web_on = 0;
+        std::fs::write(path, settings.render())?;
+        assert!(f.web.layers()?.web); // diagnostic override
+        f.toggle(LayerKind::Modbus)?;
+        assert_eq!(f.saved()?.web_on, 0);
+        assert_eq!(f.saved()?.modbus_on, 1);
+        f.toggle(LayerKind::Modbus)?;
+        assert_eq!(f.saved()?.web_on, 0);
         Ok(())
     }
     #[test]
@@ -328,7 +355,7 @@ mod tests {
             assert!(!f.root.join("Data.dat").exists());
             assert!(path.is_dir());
         }
-        let mut f = Fixture::new(false, true)?;
+        let mut f = Fixture::new(true, true)?;
         let mut capture = Some(Capture::new(
             Frames {
                 fail: true,
@@ -344,7 +371,7 @@ mod tests {
         publish_sniffer(&capture, &f.web)?;
         let s = f.web.layers()?.sniffer.ok_or("sniffer")?;
         assert!(!s.running && !s.available);
-        assert_eq!(s.last_error, "device unplugged");
+        assert!(s.last_error.contains("device unplugged"));
         toggle(
             LayerKind::LanSniffer,
             &mut f.server,
@@ -354,8 +381,10 @@ mod tests {
             &mut f.station,
             &mut capture,
         )?;
-        assert!(!f.web.layers()?.sniffer.ok_or("sniffer")?.running);
-        assert_eq!(f.saved()?.lansniffer_on, 1);
+        let stopped = f.web.layers()?.sniffer.ok_or("sniffer")?;
+        assert!(!stopped.running && !stopped.enabled);
+        assert!(stopped.last_error.is_empty());
+        assert_eq!(f.saved()?.lansniffer_on, 0);
         Ok(())
     }
 }

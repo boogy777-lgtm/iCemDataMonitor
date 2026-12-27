@@ -1,8 +1,6 @@
 //! Read-only discovery on the existing local desktop HTTP/2 pipe, never TCP.
 use crate::WebState;
-#[cfg(any(windows, test))]
 use axum::{Json, Router, extract::State, http::StatusCode, routing::get};
-#[cfg(any(windows, test))]
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -47,17 +45,14 @@ impl Drop for PublishedEndpoint {
     }
 }
 
-#[cfg(any(windows, test))]
 const PATH: &str = "/internal/desktop/v1/endpoint";
 
-#[cfg(any(windows, test))]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Endpoint {
     address: SocketAddr,
 }
 
-#[cfg(any(windows, test))]
 fn decode(bytes: &[u8]) -> Result<SocketAddr, String> {
     let endpoint: Endpoint = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
     if !endpoint.address.ip().is_loopback() || endpoint.address.port() == 0 {
@@ -76,7 +71,6 @@ pub(crate) fn loopback_address(address: SocketAddr) -> Option<SocketAddr> {
     (address.port() != 0).then(|| SocketAddr::new(ip, address.port()))
 }
 
-#[cfg(any(windows, test))]
 async fn read(State(state): State<WebState>) -> Result<Json<Endpoint>, StatusCode> {
     let address = state
         .desktop_endpoint
@@ -89,7 +83,6 @@ async fn read(State(state): State<WebState>) -> Result<Json<Endpoint>, StatusCod
 }
 
 /// This router belongs exclusively to the local pipe, not the public web server.
-#[cfg(any(windows, test))]
 pub(crate) fn router(state: WebState) -> Router {
     Router::new()
         .route(PATH, get(read))

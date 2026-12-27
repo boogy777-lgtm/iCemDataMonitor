@@ -323,7 +323,7 @@ fn dashboard_status_display_uses_latest_acknowledged_host_and_retains_last_known
     assert_eq!(display.zones.map(|z| z.age_ms), ["12", "34", "56"]);
     assert_eq!(
         (display.modbus, display.web, display.sniffer, display.opc_da),
-        ("true".into(), "false".into(), "true".into(), "false".into())
+        ("вкл".into(), "выкл".into(), "вкл".into(), "—".into())
     );
     assert_eq!(display.last_error, "probe error");
     let mut second = status();
@@ -334,4 +334,47 @@ fn dashboard_status_display_uses_latest_acknowledged_host_and_retains_last_known
     model.apply_host(Operation::Status, Err("disconnected".into()));
     assert!(!model.connected);
     assert_eq!(model.host_display().zones[2].age_ms, "99");
+}
+
+#[test]
+fn dashboard_uses_live_ua_da_and_mqtt_states_instead_of_the_legacy_flag() {
+    use icem_web::protocol_control::{Command, Reply, Status};
+    let mut model = Model::default();
+    let mut startup = status();
+    startup.layers = Some(proto::LayerState {
+        opc_da: true,
+        ..Default::default()
+    });
+    model.apply_host(Operation::Status, Response::status(startup));
+    let state = |enabled, running| Status {
+        configured: true,
+        enabled,
+        running,
+        error: String::new(),
+    };
+    let mut reply = Reply {
+        ok: true,
+        opcua: state(true, true),
+        opcda: state(false, false),
+        mqtt: state(false, false),
+    };
+    model.protocols.submitted(Command::Get);
+    model.protocols.apply(Ok(reply.clone()));
+    let initial = model.host_display();
+    assert_eq!(initial.opc_ua, "работает");
+    assert_eq!(initial.opc_da, "выкл");
+    assert_eq!(initial.mqtt, "выкл");
+    reply.opcda = state(true, true);
+    reply.opcua.error = "bind failed".into();
+    reply.opcua.enabled = false;
+    reply.opcua.running = false;
+    reply.mqtt = state(true, false);
+    model.protocols.submitted(Command::Get);
+    model.protocols.apply(Ok(reply));
+    let live = model.host_display();
+    assert_eq!(live.opc_ua, "ошибка");
+    assert_eq!(live.opc_da, "работает");
+    assert_eq!(live.mqtt, "нет связи");
+    model.apply_host(Operation::Status, Err("pipe closed".into()));
+    assert_eq!(model.host_display().opc_da, "—");
 }

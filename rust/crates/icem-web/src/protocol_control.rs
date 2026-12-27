@@ -1,5 +1,6 @@
 //! Typed MQTT/OPC UA/OPC DA control, exclusively on the local Host pipe.
 use crate::WebState;
+#[cfg(any(windows, test))]
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State},
@@ -84,6 +85,7 @@ impl WebState {
         self.protocol_requests = Some(sender);
         receiver
     }
+    #[cfg(any(windows, test))]
     async fn protocols(&self, command: Command) -> Result<Json<Reply>, (StatusCode, &'static str)> {
         let mut stopping = self.shutdown.subscribe();
         if *stopping.borrow() {
@@ -115,15 +117,18 @@ impl WebState {
     }
 }
 
+#[cfg(any(windows, test))]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SetRequest {
     protocol: Protocol,
     enabled: bool,
 }
+#[cfg(any(windows, test))]
 async fn read(State(state): State<WebState>) -> Result<Json<Reply>, (StatusCode, &'static str)> {
     state.protocols(Command::Get).await
 }
+#[cfg(any(windows, test))]
 async fn set(
     State(state): State<WebState>,
     Json(request): Json<SetRequest>,
@@ -135,6 +140,7 @@ async fn set(
         })
         .await
 }
+#[cfg(any(windows, test))]
 pub(crate) fn router(state: WebState) -> Router {
     Router::new()
         .route(PATH, get(read).put(set))

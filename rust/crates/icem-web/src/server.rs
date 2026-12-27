@@ -30,10 +30,12 @@ impl WebServer {
                     .build()?;
                 runtime.block_on(async move {
                     let listener = tokio::net::TcpListener::from_std(listener)?;
+                    #[cfg(any(windows, test))]
                     let publication_state = state.clone();
                     let router = crate::router(state);
                     let serving = axum::serve(listener, router).into_future();
                     tokio::pin!(serving);
+                    #[cfg(any(windows, test))]
                     let _publication = crate::desktop_endpoint::PublishedEndpoint::new(
                         &publication_state,
                         address,

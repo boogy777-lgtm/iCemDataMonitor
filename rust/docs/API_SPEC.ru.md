@@ -271,7 +271,8 @@ Local gRPC pipe, boot replay и NavigateUi реализуются E5–E7; ос�
 использует существующую Host queue: pause/resume, desired_state игнорируется, без retry.
 LayerState.sniffer отражает RUNNING. sniffer_available разрешает переключение
 при рабочем или выключенном устройстве. В PAUSED дескриптор Npcap закрыт.
-При startup/fault/missing owner/stop переключение недоступно.
+При сбое переключатель отменяет повторы. Во время запуска, после остановки
+и при отсутствии обработчика он недоступен.
 Это уточнение availability относительно legacy DI-registration; wire/proto не меняются.
 Ошибка операции попадает в last_error; фоновая capture error видна, если нет ошибки
 последней операции. Отсутствие трафика не означает отказ backend.

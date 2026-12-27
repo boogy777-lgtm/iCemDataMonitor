@@ -201,7 +201,9 @@ pub struct StatusView {
     pub modbus: String,
     pub web: String,
     pub sniffer: String,
+    pub opc_ua: String,
     pub opc_da: String,
+    pub mqtt: String,
     pub last_error: String,
 }
 pub struct ZoneView {
@@ -212,7 +214,28 @@ impl Model {
     pub fn host_display(&self) -> StatusView {
         let status = self.host.as_ref();
         let layers = status.map(|s| &s.layers);
-        let flag = |value: Option<bool>| value.map_or_else(|| "—".into(), |v| v.to_string());
+        use icem_web::protocol_control::Protocol;
+        let flag = |value: Option<bool>| match value {
+            Some(true) => "вкл".to_owned(),
+            Some(false) => "выкл".to_owned(),
+            None => "—".to_owned(),
+        };
+        // LayerState.opc_da is a legacy preference. Only the runtime can
+        // distinguish an active server, a failed start and a disconnected broker.
+        let runtime = |protocol| {
+            if !self.connected || !self.protocols.fresh {
+                return "—".to_owned();
+            }
+            match self.protocols.state(protocol) {
+                None => "—",
+                Some(s) if !s.configured => "нет профиля",
+                Some(s) if s.running => "работает",
+                Some(s) if !s.error.is_empty() => "ошибка",
+                Some(s) if s.enabled => "нет связи",
+                Some(_) => "выкл",
+            }
+            .to_owned()
+        };
         StatusView {
             bus_open: status.is_some_and(|s| s.bus_open),
             addin_alive: status.is_some_and(|s| s.addin_alive),
@@ -223,7 +246,9 @@ impl Model {
             modbus: flag(layers.map(|s| s.modbus)),
             web: flag(layers.map(|s| s.web)),
             sniffer: flag(layers.map(|s| s.sniffer)),
-            opc_da: flag(layers.map(|s| s.opc_da)),
+            opc_ua: runtime(Protocol::OpcUa),
+            opc_da: runtime(Protocol::OpcDa),
+            mqtt: runtime(Protocol::Mqtt),
             last_error: layers.map_or_else(|| "—".into(), |s| s.last_error.clone()),
         }
     }

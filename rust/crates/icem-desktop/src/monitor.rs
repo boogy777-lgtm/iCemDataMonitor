@@ -53,11 +53,9 @@ impl Monitor {
                 return;
             }
             if let ProtocolCommand::Set { protocol, enabled } = action
-                && !self
-                    .model
-                    .protocols
-                    .state(protocol)
-                    .is_some_and(|s| s.configured && s.enabled != enabled)
+                && !self.model.protocols.state(protocol).is_some_and(|s| {
+                    s.configured && (s.enabled != enabled || (!enabled && !s.error.is_empty()))
+                })
             {
                 return;
             }
@@ -330,11 +328,25 @@ impl Render for Monitor {
                 view.actionable,
                 cx,
             ));
+            // A failed startup has no running socket to toggle off. The
+            // operator can still remove it from the next startup plan.
+            if view.actionable && state.is_some_and(|s| !s.enabled && !s.error.is_empty()) {
+                facts = facts.child(self.action_button(
+                    ("KeepProtocolOff", descriptor.protocol as usize),
+                    &format!("Оставить {} выключенным", descriptor.label),
+                    MonitorAction::Command(Request::Protocols(ProtocolCommand::Set {
+                        protocol: descriptor.protocol,
+                        enabled: false,
+                    })),
+                    true,
+                    cx,
+                ));
+            }
         }
         facts = facts
             .child(self.model.protocols.note.clone())
             .child(if layers.is_some_and(|s| s.set_as_default) {
-                "Изменения сохраняются для следующего запуска"
+                "При штатном запуске выбор сохраняется. Для явных профилей нужен план запуска."
             } else {
                 "Настройки действуют до выхода. Для Web требуется сохранение."
             })

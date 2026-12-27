@@ -67,6 +67,7 @@ pub(crate) struct Store {
 }
 #[derive(Clone)]
 pub struct WebState {
+    #[cfg(any(windows, test))]
     pub(crate) desktop_endpoint: crate::desktop_endpoint::EndpointSlot,
     pub(crate) console_requests: Option<mpsc::SyncSender<ConsoleRequest>>,
     pub(crate) log_requests: Option<mpsc::SyncSender<crate::log_control::LogRequest>>,
@@ -96,6 +97,7 @@ impl WebState {
         let (shutdown, _) = tokio::sync::watch::channel(false);
         (
             Self {
+                #[cfg(any(windows, test))]
                 desktop_endpoint: Arc::new(Mutex::new(None)),
                 console_requests: None,
                 log_requests: None,

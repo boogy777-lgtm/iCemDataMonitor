@@ -129,6 +129,12 @@ fn bounded_busy_poll_and_no_reopen_of_disabled_adapter() -> TestResult {
     assert_eq!(capture.status().state, State::Fault);
     assert_eq!(capture.status().last_error, "adapter removed / EOF");
     assert_eq!(capture.status().total_frames, MAX_PACKETS_PER_POLL as u64);
+    capture.toggle()?;
+    assert!(!capture.status().enabled);
+    assert_eq!(capture.status().state, State::Paused);
+    capture.poll(Duration::from_secs(90));
+    let state = t.lock().map_err(|_| "trace")?;
+    assert_eq!((state.opens, state.closes), (2, 2));
     Ok(())
 }
 #[test]
@@ -144,7 +150,7 @@ fn open_failure_and_oversized_frame_fail_closed_without_retrying_toggle() -> Tes
     }
     assert_eq!(t.lock().map_err(|_| "trace")?.opens, 1);
     assert_eq!(capture.status().last_error, "AccessDenied");
-    assert!(capture.toggle().is_err());
+    assert_eq!(capture.status().state, State::Fault);
     {
         let mut t = t.lock().map_err(|_| "trace")?;
         t.fail_open = false;
