@@ -1,6 +1,7 @@
 """Separate external Windows heap profile; never use profiled timings as latency.
 Raw xperf totals are the authority for counts and sizes (reported by xperf in KB).
 Unsupported tools, active recordings, trace loss or unknown output leave status OPEN.
+In Actions, only a proven trace loss after clean teardown permits one fresh capture.
 """
 import argparse
 import csv
@@ -13,6 +14,26 @@ import re
 import shutil
 import subprocess
 import uuid
+
+
+class TraceLoss(RuntimeError):
+    """Unusable ETW evidence. Never convert the affected capture to success."""
+
+
+def xperf_lost_events(exit_code, output):
+    # Match the entire diagnostic from run 40250966619. The HRESULT alone
+    # can also denote unrelated failures. Reject mixed/unknown diagnostics.
+    if exit_code != 0x80070570:
+        return False
+    count, _, message = ' '.join(output.split()).partition(' ')
+    return bool(re.fullmatch(r'[1-9][0-9]*', count)) and message == (
+        'Events were lost in this trace. Data may be unreliable. '
+        'This is usually caused by insufficient disk bandwidth for ETW logging. '
+        'Please try increasing the minimum and maximum number of buffers and/or '
+        'the buffer size. Doubling these values would be a good first attempt. '
+        'Please note, though, that this action increases the amount of memory '
+        'reserved for ETW buffers, increasing memory pressure on your scenario. '
+        'See "xperf -help start" for the associated command line options.')
 
 
 def existing_profile_loggers(text):
@@ -42,7 +63,7 @@ def loss_counters(text):
     if not any('event' in key for key in counters) or not any('buffer' in key for key in counters):
         raise RuntimeError('trace statistics lack recognized event/buffer loss counters; inspect raw stats')
     if any(value for values in counters.values() for value in values):
-        raise RuntimeError(f'ETW lost events/buffers: {counters}')
+        raise TraceLoss(f'ETW lost events/buffers: {counters}')
     return counters
 
 
@@ -87,12 +108,7 @@ def remove_owned_executable(exe, cleanup_errors):
             cleanup_errors.append(f'remove owned executable {exe}: {error}')
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--output', type=Path, required=True)
-    args = parser.parse_args()
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
+def capture(output):
     report = {'status': 'OPEN', 'runs': [], 'commands': [],
               'scope': 'PID-filtered process-lifetime heap allocation events; startup, harness, '
                        'fixture setup/checks/teardown included. Separate zero-capture control; '
@@ -100,7 +116,7 @@ def main():
               'latency': 'separate unprofiled run; no timings from this profile are accepted'}
     active = configured = owned_key = False
     exe = None
-    wpr = None
+    xperf = wpr = None
     registry = None
     key_path = None
 
@@ -110,7 +126,10 @@ def main():
         report['commands'].append({'argv': [str(c) for c in command],
                                    'exit': result.returncode, 'output': result.stdout})
         if result.returncode:
-            raise RuntimeError(f'{command[0]} exited {result.returncode}: {result.stdout}')
+            error = f'{command[0]} exited {result.returncode}: {result.stdout}'
+            if command[:2] == (xperf, '-i') and xperf_lost_events(result.returncode, result.stdout):
+                raise TraceLoss(error)
+            raise RuntimeError(error)
         return result.stdout
 
     try:
@@ -193,6 +212,8 @@ def main():
         report['status'] = 'RECORDED_RAW_HEAP_TOTALS'
     except Exception as error:
         report['error'] = str(error)
+        if isinstance(error, TraceLoss):
+            report['trace_loss'] = True
     finally:
         cleanup_errors = []
         if active:
@@ -214,12 +235,33 @@ def main():
             except Exception as error:
                 cleanup_errors.append(str(error))
         remove_owned_executable(exe, cleanup_errors)
+        report['cleanup_errors'] = cleanup_errors
         if cleanup_errors:
-            report['cleanup_errors'] = cleanup_errors
             report['status'] = 'OPEN'
-        (output / 'heap-summary.json').write_text(json.dumps(report, indent=2) + '\n')
+        (output / 'heap-summary.json').write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
         print(json.dumps(report, indent=2))
-    return 0 if report['status'] == 'RECORDED_RAW_HEAP_TOTALS' else 1
+    return report
+
+
+def profile(output, *, allow_retry):
+    output.mkdir(parents=True, exist_ok=not allow_retry)
+    report = capture(output)
+    if (allow_retry and report['status'] == 'OPEN' and report.get('trace_loss') is True
+            and report['cleanup_errors'] == []):
+        # A separate directory keeps the rejected ETLs and summary in the same CI artifact.
+        retry = output.with_name(output.name + '-retry')
+        retry.mkdir(exist_ok=False)
+        print(f'::warning::ETW trace loss. Preserved evidence in {output.name}, retrying once in {retry.name}.')
+        report = capture(retry)
+    return 0 if (report['status'] == 'RECORDED_RAW_HEAP_TOTALS' and report['cleanup_errors'] == []
+                 and 'error' not in report and 'trace_loss' not in report) else 1
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--output', type=Path, required=True)
+    args = parser.parse_args()
+    return profile(args.output.resolve(), allow_retry=os.environ.get('GITHUB_ACTIONS') == 'true')
 
 
 if __name__ == '__main__':

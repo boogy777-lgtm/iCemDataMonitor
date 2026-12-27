@@ -1,8 +1,11 @@
 """Fail-closed checks for external ETW evidence validation; no Windows dependency."""
+import json
+import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
-from windows_heap import existing_profile_loggers, heap_totals, loss_counters, remove_owned_executable
+from unittest.mock import Mock, call, patch
+from windows_heap import (TraceLoss, existing_profile_loggers, heap_totals, loss_counters,
+                          profile, remove_owned_executable, xperf_lost_events)
 
 
 class LoggerInventoryEvidence(unittest.TestCase):
@@ -38,7 +41,7 @@ class TraceLossEvidence(unittest.TestCase):
     def test_actual_dumper_trace_header(self):
         raw = (Path(__file__).parent / 'fixtures/run40192653339-dumper-excerpt.csv').read_text()
         self.assertEqual(loss_counters(raw), {'events lost': [0], 'buffers lost': [0]})
-        with self.assertRaisesRegex(RuntimeError, 'lost events'):
+        with self.assertRaisesRegex(TraceLoss, 'lost events'):
             loss_counters(raw.replace('Events Lost: 0', 'Events Lost: 1'))
         with self.assertRaisesRegex(RuntimeError, 'unknown ETW loss'):
             loss_counters(raw.replace('Buffers lost: 0', 'Buffers lost: unknown'))
@@ -54,8 +57,67 @@ class TraceLossEvidence(unittest.TestCase):
     def test_unknown_or_incomplete_evidence_rejected(self):
         for raw in ('', 'Events Lost: 0', 'Events Lost: unknown\nBuffers Lost: 0',
                     'All events fine\nBuffers Lost: 0'):
-            with self.subTest(raw=raw), self.assertRaises(RuntimeError):
+            with self.subTest(raw=raw), self.assertRaises(RuntimeError) as caught:
                 loss_counters(raw)
+            self.assertNotIsInstance(caught.exception, TraceLoss)
+
+    def test_only_the_known_xperf_loss_diagnostic_is_recoverable(self):
+        evidence = Path(__file__).resolve().parents[2] / 'docs/evidence/nplus1-r4-run40250966619-attempt1.json'
+        raw = json.loads(evidence.read_text(encoding='utf-8'))['process_lifetime_heap']
+        code = raw['xperf_exit']
+        output = raw['error'].split(f'exited {code}: ', 1)[1]
+        self.assertTrue(xperf_lost_events(code, output))
+        self.assertFalse(xperf_lost_events(1, output))
+        for bad in (output.replace('4943', '0'), output + 'disk failed', '', 'access denied'):
+            self.assertFalse(xperf_lost_events(code, bad))
+
+
+class RetryEvidence(unittest.TestCase):
+    lost = dict(status='OPEN', error='lost trace', trace_loss=True, cleanup_errors=[])
+    ok = dict(status='RECORDED_RAW_HEAP_TOTALS', cleanup_errors=[])
+
+    def setUp(self):
+        # A simulated trace loss must not emit a real Actions workflow warning.
+        self.enterContext(patch('windows_heap.print', create=True))
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.output = Path(temp.name) / 'heap'
+        self.retry = Path(temp.name) / 'heap-retry'
+
+    def test_clean_retry_retains_both_reports(self):
+        def fake_capture(directory):
+            result = self.lost if directory == self.output else self.ok
+            (directory / 'heap-summary.json').write_text(json.dumps(result), encoding='utf-8')
+            return result
+        with patch('windows_heap.capture', side_effect=fake_capture) as capture:
+            self.assertEqual(profile(self.output, allow_retry=True), 0)
+            self.assertEqual(capture.call_args_list, [call(self.output), call(self.retry)])
+        for directory, expected in [(self.output, self.lost), (self.retry, self.ok)]:
+            self.assertEqual(json.loads((directory / 'heap-summary.json').read_text(encoding='utf-8')), expected)
+
+    def test_skip_retry_for_unknown_failures_cleanup_failures_and_manual_runs(self):
+        for index, (report, enabled, expected) in enumerate([
+            (self.ok, True, 0), (self.lost, False, 1),
+            (dict(self.lost, cleanup_errors=['WPR stop failed']), True, 1),
+            (dict(status='OPEN', error='ETW lost events/buffers', cleanup_errors=[]), True, 1),
+        ]):
+            output = self.output / str(index)
+            with self.subTest(report=report), patch('windows_heap.capture', return_value=report) as capture:
+                self.assertEqual(profile(output, allow_retry=enabled), expected)
+                capture.assert_called_once_with(output)
+
+    def test_second_loss_or_cleanup_error_cannot_pass_or_trigger_third_attempt(self):
+        for index, result in enumerate([self.lost, dict(self.ok, cleanup_errors=['locked'])]):
+            with self.subTest(result=result), patch('windows_heap.capture', side_effect=[self.lost, result]) as capture:
+                self.assertEqual(profile(self.output / str(index), allow_retry=True), 1)
+                self.assertEqual(capture.call_count, 2)
+
+    def test_existing_retry_evidence_is_never_overwritten(self):
+        self.retry.mkdir()
+        with patch('windows_heap.capture', return_value=self.lost) as capture:
+            with self.assertRaises(FileExistsError):
+                profile(self.output, allow_retry=True)
+            capture.assert_called_once_with(self.output)
 
 
 class HeapCountEvidence(unittest.TestCase):

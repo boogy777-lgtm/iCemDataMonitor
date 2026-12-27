@@ -13,8 +13,13 @@ const { createInterface } = require('node:readline');
   fixture.fill(0, 64 + 20, 64 + 24); // remove intentional codec NaN for JSON UI scenario
   await fs.writeFile(path.join(dir, 'bus.bin'), fixture);
   await fs.writeFile(path.join(dir, 'ui-theme'), 'dark');
-  const exe = process.env.ICEM_HOST_EXE || path.join(root, 'target/debug/icem-host-dev' + (process.platform === 'win32' ? '.exe' : ''));
-  const host = spawn(exe, ['--modbus-fixture', path.join(dir, 'bus.bin'), '--bind', '127.0.0.1:0', '--web-bind', '127.0.0.1:0', '--theme-file', path.join(dir, 'ui-theme'), '--registry', path.join(root, '../templates/variable_registry.json'), '--duration-ms', '60000'], { cwd: root });
+  const exe = process.env.ICEM_HOST_EXE || path.join(root, 'target/release/icem-host-dev' + (process.platform === 'win32' ? '.exe' : ''));
+  const host = spawn(exe, [
+    '--modbus-fixture', path.join(dir, 'bus.bin'), '--bind', '127.0.0.1:0', '--web-bind', '127.0.0.1:0',
+    '--theme-file', path.join(dir, 'ui-theme'), '--registry', path.join(root, '../shared/catalogs/host/variable_registry.json'),
+    '--duration-ms', '60000',
+  ], { cwd: root });
+  const closed = new Promise(resolve => host.once('close', resolve));
   let logs = '', stdout = '', browser;
   host.stdout.on('data', b => stdout += b);
   host.stderr.on('data', b => logs += b);
@@ -23,7 +28,7 @@ const { createInterface } = require('node:readline');
       const timer = setTimeout(() => reject(new Error('host readiness timeout: ' + logs)), 10000);
       const lines = createInterface({ input: host.stderr });
       lines.on('line', line => { if (line.startsWith('Web http://')) { clearTimeout(timer); resolve(line.slice(4)); } });
-      host.on('error', reject);
+      host.on('error', error => { clearTimeout(timer); reject(error); });
       host.on('exit', code => { clearTimeout(timer); reject(new Error('host exited ' + code + ': ' + logs)); });
     });
     browser = await chromium.launch({ channel: 'chrome', headless: true });
@@ -65,9 +70,12 @@ const { createInterface } = require('node:readline');
     assert.deepEqual(errors, []); assert.equal(stdout, '');
     console.log('PASS: preserved assets, 298 pairs, selection/chart/history, 302 gRPC metrics, status tab, dark/light theme persistence, second-page theme');
   } finally {
-    if (browser) await browser.close();
-    host.kill();
-    await new Promise(resolve => host.exitCode !== null ? resolve() : host.once('exit', resolve));
-    await fs.rm(dir, { recursive: true, force: true });
+    try {
+      if (browser) await browser.close();
+    } finally {
+      if (host.pid && host.exitCode === null && host.signalCode === null) host.kill();
+      await closed;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

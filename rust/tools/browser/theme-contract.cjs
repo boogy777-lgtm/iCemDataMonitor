@@ -27,7 +27,7 @@ async function click(htmlPath, visual, spacing = ' ', initialLight = false, init
   return sent;
 }
 (async () => {
-  const original = path.join(root, '../iCemDataMonitor.Host/wwwroot/index.html');
+  const original = path.join(root, '../dotnet/src/iCemDataMonitor.Host/wwwroot/index.html');
   const migrated = path.join(root, 'web/dashboard/index.html');
   assert.equal(await click(original, 'light'), false, 'D16 baseline counterexample changed');
   assert.equal(await click(migrated, 'light'), true);
