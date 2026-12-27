@@ -242,9 +242,6 @@ fn options() -> Result<Options, String> {
     } else {
         1502
     };
-    if autostart && bind.is_none() {
-        bind = station_network::installed_modbus(port)?;
-    }
     let bind = station_network::modbus(has_config, port, bind)?;
     if duration > 3_600_000 {
         return Err("duration must be 0..3600000 ms (0 = until lifecycle stop)".into());
@@ -745,7 +742,7 @@ fn main() -> ExitCode {
         .any(|a| matches!(a.as_str(), "--help" | "-h"))
     {
         diagnostic!(
-            "icem-host-dev [--autostart] [--ini PATH] [--port N] [--bind IP:PORT] [--protocol-plan FILE]\nicem-host-dev [--start] snapshot|get main|lan|raw|header\nicem-host-dev stop|restart\nDevelopment: --modbus-fixture PATH | --bus-live PATH | --station-config PATH\nOptional MQTT publisher: --mqtt-config FILE\nOptional OPC UA server: --opcua-config FILE\nOptional OPC DA sidecar: --opc-da-config FILE"
+            "icem-host-dev [--autostart] [--ini PATH] [--port N] [--protocol-plan FILE]\nicem-host-dev [--start] snapshot|get main|lan|raw|header\nicem-host-dev stop|restart\nDevelopment: --modbus-fixture PATH | --bus-live PATH | --station-config PATH [--bind IP:PORT]\nOptional MQTT publisher: --mqtt-config FILE\nOptional OPC UA server: --opcua-config FILE\nOptional OPC DA sidecar: --opc-da-config FILE"
         );
         return ExitCode::SUCCESS;
     }

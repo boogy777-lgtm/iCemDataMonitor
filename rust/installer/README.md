@@ -24,12 +24,11 @@ are never replaced. The build requires a clean checkout.
 
 ## Installation and maintenance
 
-Run Setup as administrator. Select the iCem folder that contains Bin. For
-external Modbus clients enter this station's adapter IPv4 address. Leave the field
-blank for localhost. A silent example with a documentation address follows.
+Run Setup as administrator and select the iCem folder that contains Bin.
+For unattended installation use the following command.
 
 ```powershell
-.\iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe /VERYSILENT /NORESTART /ICEMDIR="C:\Program Files\Halliburton\iCem" /MODBUSIP=192.0.2.15
+.\iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe /VERYSILENT /NORESTART /ICEMDIR="C:\Program Files\Halliburton\iCem"
 ```
 
 | Resource | Location and ownership |
@@ -37,11 +36,11 @@ blank for localhost. A silent example with a documentation address follows.
 | Applications | `%ProgramFiles%\Burservis\iCem Data Monitor` by default, configurable via `/DIR` |
 | Station | `%ProgramData%\Halliburton\iCem\DataMonitoring` retains config.ini, Data.dat and logs. Setup creates the directory and leaves the data in place on uninstall. |
 | Module | `<ICEMDIR>\Bin\Modules\Burservis.iCem.DataMonitor.dll`. Provenance stays in `addin` beside Host. |
-| Network | Setup owns `station-network.ini` beside Host. Rerun Setup to change it. `/MODBUSIP=127.0.0.1` restores local access. |
 | Optional tasks | Desktop shortcut opens Shell. The installing user's Run entry starts Host with `--autostart`. Both default off. The emulator always starts separately. |
 
-Station startup uses the configured Modbus port, normally 502. An explicit
-`--bind IP:PORT` wins. LAN and local clients have the same FC03/04/06/16 contract.
+With Modbus enabled, Host listens on all station IPv4 interfaces on the
+configured port (default 502). Setup requires no IP address. Host does not filter
+clients by IP. LAN and local clients have the same FC03/04/06/16 contract.
 Writes affect the shared register mirror only. Each fresh tick restores active
 zones. Inactive and reserve registers retain their values. Verify station firewall
 and network policy separately. Setup never changes firewall rules, installs OPC
@@ -52,7 +51,7 @@ AddIn. Back up station data and remove any previous MSI through Installed apps
 before switching. Earlier MSI installers cannot detect this new Inno identity.
 Do not install them over an Inno installation. Close iCem and the monitor before
 upgrading. Re-run the same version to repair program files. Later versions reuse
-the saved paths, interface and selected tasks. Downgrades are rejected. Uninstall
+the saved paths and selected tasks. Downgrades are rejected. Uninstall
 first to change destinations. Remove via Installed apps.
 
 ## AddIn is mandatory
@@ -106,7 +105,7 @@ are open.
 On a disposable elevated Windows VM run `rust/tools/Test-WindowsInno.ps1
 -AllowMachineChanges`. CI compiles the production script with output disabled,
 then runs two synthetic packages with isolated AppId, paths and station data.
-The test checks conflicts, invalid binding, install, repair, numeric upgrade,
+The test checks conflicts, absence of network settings, install, repair, numeric upgrade,
 downgrade rejection, removal, hashes of both destinations and preservation of
 user files. It publishes only logs. The PR also checks historical WiX/MSI
 compatibility separately. The Rust release workflow skips building the old MSI

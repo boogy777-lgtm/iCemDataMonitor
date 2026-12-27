@@ -23,7 +23,7 @@ $AddinName = 'Burservis.iCem.DataMonitor.dll'
 $Addin = Join-Path $Modules $AddinName
 $Foreign = Join-Path $Modules 'unrelated.dll'
 $Config = Join-Path $App 'StationData/config.ini'
-$Network = Join-Path $App 'station-network.ini'
+$LegacyNetworkFile = Join-Path $App 'station-network.ini'
 $Uninstall = Join-Path $App 'unins000.exe'
 $Registration = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\iCemTest.$($Id)_is1"
 
@@ -76,7 +76,7 @@ function Assert-NoInstallation {
     Assert-Unchanged $Foreign 'other module'
 }
 
-function Assert-Installed($Expected) {
+function Assert-Installed($Expected, [switch] $WithLegacyFile) {
     $Entry = Get-ItemProperty -LiteralPath $Registration
     if ($Entry.DisplayVersion -cne $Expected.manifest.artifact_version -or
         -not (Test-Path -LiteralPath $Uninstall -PathType Leaf)) { throw 'Incorrect Inno registration' }
@@ -91,8 +91,10 @@ function Assert-Installed($Expected) {
         }
     }
     if (Test-Path -LiteralPath (Join-Path $App "addin/$AddinName")) { throw 'Duplicate AddIn under application directory' }
-    if ([IO.File]::ReadAllText($Network) -notmatch '(?m)^\[Modbus\]\r?\nAddress=192\.0\.2\.15\r?$') {
-        throw 'Missing or changed Modbus address'
+    if ($WithLegacyFile) {
+        Assert-Unchanged $LegacyNetworkFile 'unmanaged settings'
+    } elseif (Test-Path -LiteralPath $LegacyNetworkFile) {
+        throw 'Setup created an obsolete network settings file'
     }
     Assert-Unchanged $Foreign 'other module'
     Assert-Unchanged $Config 'operator configuration'
@@ -107,38 +109,35 @@ try {
     [IO.File]::AppendAllText((Join-Path $Fixture.repo 'rust/installer/windows/README-Windows.txt'), ' fixture N+1')
     $Next = New-TestInstaller '0.1.10'
     $Paths = @(('/DIR="{0}"' -f $App), ('/ICEMDIR="{0}"' -f $Icem))
-    $Initial = $Paths + '/MODBUSIP=192.0.2.15'
     [IO.File]::WriteAllText($Foreign, 'other module')
     [IO.File]::WriteAllText($Addin, 'pre-existing module')
-    Invoke-Inno $First.setup 'reject-conflict' $Initial 'Existing AddIn'
+    Invoke-Inno $First.setup 'reject-conflict' $Paths 'Existing AddIn'
     Assert-NoInstallation
     Assert-Unchanged $Addin 'pre-existing module'
     Remove-Item -LiteralPath $Addin
-    Invoke-Inno $First.setup 'reject-address' ($Paths + '/MODBUSIP=0.0.0.0') 'Invalid Modbus'
-    Assert-NoInstallation
-    if (Test-Path -LiteralPath $Addin) { throw 'Invalid address left a new AddIn' }
 
-    Invoke-Inno $First.setup 'install' $Initial
+    Invoke-Inno $First.setup 'install' $Paths
+    if (Test-Path -LiteralPath $Config) { throw 'Setup created station config.ini' }
     [IO.File]::WriteAllText($Config, 'operator configuration')
     Assert-Installed $First
     [IO.File]::WriteAllText((Join-Path $App 'README-Windows.txt'), 'corrupt')
     Remove-Item -LiteralPath (Join-Path $App 'icem-host-dev.exe')
     Invoke-Inno $First.setup 'repair'
     Assert-Installed $First
+    # Previous development builds could leave a file with this name.
+    # Setup must not validate, overwrite or claim it.
+    [IO.File]::WriteAllText($LegacyNetworkFile, 'unmanaged settings')
     Invoke-Inno $Next.setup 'upgrade'
-    Assert-Installed $Next
+    Assert-Installed $Next -WithLegacyFile
     Invoke-Inno $First.setup 'reject-older' -Reject 'Downgrade'
-    Assert-Installed $Next
+    Assert-Installed $Next -WithLegacyFile
 
-    Invoke-Inno $Next.setup 'local' @('/MODBUSIP=127.0.0.1')
-    if ([IO.File]::ReadAllText($Network) -notmatch '(?m)^Address=127\.0\.0\.1\r?$') {
-        throw 'Explicit interface change was ignored'
-    }
     Invoke-Inno $Uninstall 'uninstall'
+    Assert-Unchanged $LegacyNetworkFile 'unmanaged settings'
     Assert-Unchanged $Config 'operator configuration'
     Assert-Unchanged $Foreign 'other module'
     if ((Test-Path -LiteralPath $Registration) -or (Test-Path -LiteralPath $Addin) -or
-        @(Get-ChildItem -LiteralPath $App -File -Force -Recurse).Count -ne 1 -or
+        @(Get-ChildItem -LiteralPath $App -File -Force -Recurse).Count -ne 2 -or
         @(Get-ChildItem -LiteralPath $Modules -File -Force -Recurse).Count -ne 1) {
         throw 'Uninstall left installer-owned files or registration'
     }

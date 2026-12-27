@@ -9,12 +9,10 @@ Station data: %ProgramData%\Halliburton\iCem\DataMonitoring
 AddIn: selected iCem folder\Bin\Modules\Burservis.iCem.DataMonitor.dll
 Remove any previous Data Monitor MSI before installing this version.
 
-For external Modbus TCP clients, enter the IPv4 address of the station's
-network adapter in Setup, or pass /MODBUSIP=192.0.2.15 using the actual address.
-Setup stores this in station-network.ini beside Host. Blank selects localhost.
-The station config.ini supplies modbus_on and modbus_port (default 502).
-An explicit --bind IP:PORT overrides the installed setting. Firewall rules stay
-unchanged. Both local and LAN clients can use FC03, FC04, FC06 and FC16.
+When modbus_on=1, Host listens on all station IPv4 interfaces using
+modbus_port from config.ini (default 502). No IP setup or client list is
+required. Firewall rules stay unchanged. Local and external clients can
+use FC03, FC04, FC06 and FC16.
 Writes affect only the shared mirror. A fresh scan overwrites active zones.
 Inactive zones and spare registers can retain values. No write reaches MMF.
 
@@ -34,8 +32,8 @@ No live config, Data.dat or proprietary SDK DLL is shipped.
 
 The optional desktop shortcut targets Shell. The optional autostart entry targets
 Host --autostart, never the emulator. Host creates missing config after acquiring its existing singleton.
-Close iCem and the monitor before maintenance. Rerun Setup to repair or change
-the interface. Saved paths and options are reused on upgrade. Earlier versions
+Close iCem and the monitor before maintenance. Rerun Setup to repair
+program files. Saved paths and options are reused on upgrade. Earlier versions
 are blocked. Removal via Installed apps keeps station configuration, data and logs.
 
 Rust/.NET SDK is not needed to run Rust EXEs. The AddIn uses the .NET Framework

@@ -19,10 +19,6 @@ impl Drop for OwnedHost {
 
 impl TestDirectory {
     fn host(&self, pipe: &str) -> ProcessCommand {
-        self.host_at(pipe, "127.0.0.1:0")
-    }
-
-    fn host_at(&self, pipe: &str, bind: &str) -> ProcessCommand {
         let mut command = ProcessCommand::new(self.path().join("icem-host-dev.exe"));
         command
             .env("PROGRAMDATA", self.path().join("programdata"))
@@ -36,7 +32,7 @@ impl TestDirectory {
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                     .join("../../assets/iCemDataMonitor.ico"),
             )
-            .args(["--bind", bind, "--web-bind", "127.0.0.1:0"])
+            .args(["--web-bind", "127.0.0.1:0"])
             .args(["--rpc-pipe", pipe, "--duration-ms", "15000"])
             .stdout(Stdio::null())
             .stderr(Stdio::inherit());
@@ -161,11 +157,17 @@ fn installed_da_plan_and_failure_reach_the_real_pipe_without_touching_ini()
     let mut station = icem_config::IniOptions::read_existing(&ini)?;
     station.opcda_on = 1;
     station.modbus_on = 1;
+    let modbus = TcpListener::bind("0.0.0.0:0")?;
+    let port = modbus.local_addr()?.port();
+    station.modbus_port = i32::from(port);
     std::fs::write(&ini, station.render())?;
     let original = std::fs::read(&ini)?;
+    // A leftover file from the earlier installer must not affect startup.
+    std::fs::write(
+        root.path().join("station-network.ini"),
+        "invalid legacy address",
+    )?;
     let pipe = format!("icem-missing-da-{}", std::process::id());
-    let modbus = TcpListener::bind("127.0.0.1:0")?;
-    let address = modbus.local_addr()?;
     let ua = TcpListener::bind("127.0.0.1:0")?;
     std::fs::write(
         root.path().join("ua.json"),
@@ -176,7 +178,7 @@ fn installed_da_plan_and_failure_reach_the_real_pipe_without_touching_ini()
     )?;
     drop((modbus, ua));
     let host = OwnedHost(
-        root.host_at(&pipe, &address.to_string())
+        root.host(&pipe)
             .arg("--opcua-config")
             .arg(root.path().join("ua.json"))
             .spawn()?,
@@ -185,7 +187,8 @@ fn installed_da_plan_and_failure_reach_the_real_pipe_without_touching_ini()
     assert!(initial.opcua.running && initial.opcda.configured);
     assert!(!initial.opcda.enabled && !initial.opcda.running);
     assert!(initial.opcda.error.contains("OPC DA spawn"), "{initial:?}");
-    assert!(TcpStream::connect(address).is_ok());
+    let client = TcpStream::connect(("127.0.0.1", port))?;
+    drop(client);
     drop(host);
     let startup_log = root
         .path()

@@ -108,7 +108,8 @@ read-only sniffer capture owner, pause/resume/counters и actual availability pr
 Для Windows x64 `tools/Build-WindowsRelease.ps1` выпускает собственный
 `*-Setup.exe` Inno Setup. Состав задаёт `installer/windows-payload.json`.
 EXE и шаблоны находятся в Program Files, данные станции остаются в ProgramData.
-Установщик запоминает путь к iCem, адрес Modbus и выбор автозапуска.
+Установщик запоминает путь к iCem и выбор автозапуска.
+Modbus TCP автоматически слушает все IPv4-интерфейсы станции.
 Старые пакеты Data Monitor MSI нужно удалить перед переходом. Сборку .NET
 и отдельный OPC Runtime это изменение не затрагивает.
 

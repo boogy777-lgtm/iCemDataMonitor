@@ -63,7 +63,7 @@ cargo build --release --locked --offline -p icem-host-app -p icem-shell-app -p i
 Shell обеспечивает запуск отсутствующего Host; emulator запускается отдельно.
 `icem-emulator-dev.exe` — отдельный FLECS preview с обязательным `--template`,
 без COM/LAN/UI; штатное приложение — `icem-emulator-engine-dev.exe`.
-Штатный Host принимает `--ini PATH`, `--autostart`, `--port N` и `--bind IP:PORT`.
+Для запуска Host можно указать `--ini PATH`, `--autostart` и порт Web через `--port N`.
 
 Пример запуска после установки в стандартную папку
 
@@ -109,9 +109,9 @@ Host читает `config.ini` один раз при старте; сущест
 COM/LAN по умолчанию выключены. Npcap нужен для LAN capture/emission, com0com —
 для виртуального COM-стенда. Реальные COM-порты используют физическое соединение.
 
-Для внешних клиентов Modbus TCP укажите IPv4 станции в Inno Setup.
-Пустое поле оставляет 127.0.0.1. Порт по умолчанию 502. Запись по сети доступна
-в зеркало до следующего свежего скана активной зоны.
+В режиме станции Modbus TCP слушает все IPv4-интерфейсы на порту
+`modbus_port` (по умолчанию 502). Host не отбирает клиентов по IP.
+Записи в зеркало активной зоны заменяются при следующем свежем скане MMF.
 [Настройки сети и протоколов](rust/docs/STATION_RECOVERY.ru.md).
 Web по умолчанию слушает 127.0.0.1:8090. Acquisition 200 мс не заменяет
 `modbus_tick_ms` (по умолчанию 500 мс) и не обещает end-to-end latency 200 мс.
