@@ -1,6 +1,6 @@
 #requires -Version 7.4
 [CmdletBinding()]
-param([Parameter(Mandatory)] [string] $Archive)
+param([Parameter(Mandatory)] [string] $Archive, [switch] $ExternalAddin)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not $IsWindows) { throw 'The executable smoke test requires Windows.' }
@@ -39,7 +39,7 @@ try {
     # owns this exact per-run directory, including failures on persistent SDK runners.
     if ($env:GITHUB_ENV) { Add-Content -LiteralPath $env:GITHUB_ENV -Value "ICEM_RELEASE_SMOKE_DIRECTORY=$Temp" }
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $Package)
-    $Manifest = Test-WindowsPayload $Package
+    $Manifest = Test-WindowsPayload $Package -ExternalAddin:$ExternalAddin
     $HostTemplates = ($Manifest.binaries | Where-Object role -EQ 'host').templates_directory
     $EmulatorTemplates = ($Manifest.binaries | Where-Object role -EQ 'emulator').templates_directory
     $HostExe = Join-Path $Package 'icem-host-dev.exe'
@@ -83,7 +83,7 @@ try {
         $MissingResult = Wait-Child $MissingAsset 10000 1
         if ($MissingResult.error -notmatch 'application asset missing:') { throw 'Missing icon did not produce an explicit asset diagnostic' }
     } finally { Move-Item -LiteralPath $HeldIcon -Destination $Icon }
-    $null = Test-WindowsPayload $Package
+    $null = Test-WindowsPayload $Package -ExternalAddin:$ExternalAddin
     # Check loader/startup error behavior without requiring a GPU/interactive desktop.
     $ShellRun = Start-Child (Join-Path $Package 'icem-shell-dev.exe') @('--web-url', 'invalid')
     $ShellResult = Wait-Child $ShellRun 10000 1

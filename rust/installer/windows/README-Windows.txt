@@ -1,8 +1,9 @@
 iCem Data Monitor - Rust development candidate, Windows x64
 
-This Inno Setup package contains the Rust Host, Shell, independent emulator and the original
-.NET Framework 4.8 Burservis.iCem.DataMonitor AddIn DLL. It is not yet a proven
-production replacement. Keep the installed EXEs/assets/templates together.
+The Rust Host, Shell and independent emulator require an original net48 AddIn
+for live iCem data. For external Setup, retain the original DLL and addin-manifest.json
+in the addin folder beside Setup for repair. Integrated Setup embeds both files.
+This is a test build. Keep the installed EXEs/assets/templates together.
 
 Applications: %ProgramFiles%\Burservis\iCem Data Monitor
 Station data: %ProgramData%\Halliburton\iCem\DataMonitoring

@@ -1,5 +1,7 @@
 # iCem Data Monitor
 
+**[Бета для Windows x64](docs/release.md)**. Внешнему установщику нужна папка `addin` рядом с EXE. Единый EXE можно собрать на машине с iCem без повторной компиляции Rust.
+
 Монитор станции iCem (Halliburton/Burservis): Rust Host и нативная GPUI Shell,
 независимый Rust emulator, сохранённый net48 AddIn внутри vendor iCem.exe.
 Текущая версия предназначена для стенда. [Трекер N+1](rust/docs/NPLUS1_TRACKER.ru.md)
@@ -87,7 +89,7 @@ release builder. Опциональный `Start-Emulator.ps1` запускае�
 cargo run --release -p icem-host-app --bin icem-host-dev -- --modbus-fixture tests/fixtures/bus-v5-minimal.bin --bind 127.0.0.1:1502 --duration-ms 10000
 ```
 
-Для сборки установщика нужны .NET SDK, Inno Setup 6.7.4 и **реальный iCem SDK либо проверенный SDK-built AddIn bundle**.
+Для сборки единого установщика нужны .NET SDK, Inno Setup 6.7.4 и **реальный iCem SDK либо проверенный SDK-built AddIn bundle**.
 Из корня репозитория:
 
 ```powershell

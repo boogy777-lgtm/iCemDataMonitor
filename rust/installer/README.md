@@ -1,6 +1,6 @@
 # Windows x64 installer for Rust
 
-Rust ships a native Inno Setup executable and its SHA-256 file. This package
+Rust ships a native Inno Setup executable and its SHA-256 file. The integrated package
 contains Host, Shell, the independent emulator, the OPC DA sidecar, catalogs,
 launchers and the original .NET Framework 4.8 AddIn. It remains a development
 candidate. The legacy .NET MSI and separate OPC Runtime have their own builders.
@@ -122,23 +122,14 @@ user files. It publishes only logs. The PR also checks historical WiX/MSI
 compatibility separately. The Rust release workflow skips building the old MSI
 and runs executable and browser checks on the real extracted ZIP.
 
-## GitHub: N+1 and SDK build options
+## GitHub builds and external AddIn
 
-After the workflows reach main:
-
-1. On a trusted Windows machine, register a self-hosted runner with labels
-   `Windows`, `X64`, `icem-sdk` and the real licensed SDK at the original paths.
-   Runner registration/SDK provisioning is external; this change does not perform it.
-2. Either run **rust-windows-release** with `sdk_runner: true`, or first run
-   **rust-addin-build** on that runner and supply its successful run ID as
-   `addin_run_id` to a hosted **rust-windows-release** run.
-3. The release workflow verifies the artifact comes from the successful manual SDK
-   workflow in this repository, binds its manifest commit to that run, and compares
-   AddIn input hashes with the current source. A plain hosted runner with neither
-   SDK nor verified AddIn bundle cannot make a complete release.
-4. `version: next` advances the highest `rust-vX.Y.Z` tag/release/draft patch,
-   starting at `0.1.0`. Explicit higher `x.y.z` selects a minor/major version.
-   Legacy `vX.Y.Z` tags are separate. Retained version limits are `255.255.65535`.
-5. `publish: false` uploads an Actions artifact; `true` also creates a private-repo
-   draft prerelease after all real release checks. It never merges PRs, retries
-   mutations or replaces existing assets. Manual runs are serialized.
+See the [beta runbook](../../docs/release.md). With no SDK inputs, a beta
+uses a schema-3 archive with the approved external AddIn hashes. The setup
+requires the original DLL and manifest in an adjacent `addin` directory,
+including during repair. The final installer verifies both files during copying.
+The build compares current project inputs with the recorded Git revision and
+requires full history. Local full builds still use schema 2 with an embedded
+AddIn. GitHub allows embedded builds only from private main via an
+`icem-sdk` Windows x64 runner or a verified manual `rust-addin-build` run.
+Only an explicit beta version change on main requests an automatic draft.

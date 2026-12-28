@@ -275,7 +275,7 @@ class RoutingTests(unittest.TestCase):
             '.github/workflows/rust-windows-release.yml': (
                 'Join-Path (Split-Path $PWD -Parent) "dist/rust/iCemDataMonitor-rust-dev-$env:ICEM_RELEASE_VERSION-windows-x64.zip"',
                 'Join-Path (Split-Path $PWD -Parent) "dist/rust/iCemDataMonitor-rust-dev-$env:ICEM_RELEASE_VERSION-windows-x64-Setup.exe"',
-                'dist/rust/iCemDataMonitor-rust-dev-${{ env.ICEM_RELEASE_VERSION }}-windows-x64-Setup.exe.sha256',
+                'dist/rust/${{ steps.delivery.outputs.name }}.sha256',
                 '$Setup $SetupChecksum --repo',
                 'path: dist/rust', 'Join-Path $PWD "dist/rust/$Name"'),
         }

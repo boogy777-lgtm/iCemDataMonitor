@@ -1,40 +1,72 @@
-# Релизный процесс
+# Бета-версия iCem Data Monitor для Windows x64
 
-Software implementation и [N+1 v1.7](../rust/docs/NPLUS1_TRACKER.ru.md) завершены.
-Release acceptance — отдельная проверка: exact-head Windows CI, реальный SDK-built
-AddIn, загрузка в iCem, hardware/operator/visual walkthrough и distribution terms.
-Сборка Rust предназначена для стенда. Имена `*-dev.exe` сохранены.
+Для стенда предусмотрены два варианта Inno Setup. Для работы с реальными
+данными в обоих случаях требуется оригинальный AddIn .NET Framework 4.8.
+Установщики не подписаны. Перед установкой сверьте SHA-256 с журналом сборки.
 
-## Rust Windows release
+## Установка с внешним AddIn
 
-[Полный runbook](../rust/installer/README.md), workflow
-`.github/workflows/rust-windows-release.yml` (фактический файл workflow — источник
-параметров). Сборка из корня:
+1. Распакуйте артефакт `windows-x64-release`. Рядом с `*-external-Setup.exe`
+   создайте каталог `addin`.
+2. Скопируйте в него `Burservis.iCem.DataMonitor.dll` и `addin-manifest.json`
+   из сохранённого комплекта `artifacts/turnkey-sdk-addin-7d7c840`.
+   [Контрольные суммы](../rust/installer/external-addin.json) привязаны к
+   [сборке на машине с iCem](TURNKEY_SIX_TASKS_2026-11-11.ru.md#L46).
+   Оба файла должны совпасть побайтно. Сохраните их и для восстановления.
+3. Следуйте [инструкции](install.md) и проведите [проверку с другого ПК](../rust/docs/BETA_STATION.ru.md).
+   Установщик откажется продолжать при отсутствии или подмене файла.
+   На новой станции OPC UA доступен анонимно, без шифрования, с временной записью
+   в зеркало. Используйте изолированный сегмент стенда.
+
+## Единый EXE при наличии iCem SDK или другого проверенного AddIn
+
+В артефакте `windows-x64-offline-completion` лежат архив с программами Rust
+и его контрольная сумма. Извлеките внешний архив Actions, оставьте внутренний
+ZIP целым. Сверьте его SHA-256 с журналом задания `windows-x64`.
+На доверенной машине Windows x64 нужны Git, PowerShell 7.6, Inno Setup 6.7.4.
+Для создания новой DLL нужны также .NET SDK 10 и установленный iCem
+с [библиотеками SDK](../rust/installer/README.md#addin-is-mandatory).
+
+В чистой копии репозитория переключитесь на коммит из журнала сборки.
+Поместите ZIP вне репозитория либо в `dist/rust/`. Пример для версии 0.2.0
+использует значение `$sha256` из журнала и путь `$zip` к внутреннему архиву.
 
 ```powershell
-pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
+$zip = '.\dist\rust\iCemDataMonitor-rust-dev-0.2.0-windows-x64.zip'
+$sha256 = Read-Host 'SHA-256 из журнала сборки'
+.\rust\tools\Complete-WindowsBeta.ps1 -Archive $zip -Sha256 $sha256
 ```
 
-Для сборки нужны Windows x64, PowerShell 7.6, MSVC, Windows SDK, закреплённый Rust,
-.NET SDK, Inno Setup 6.7.4 и настоящий iCem SDK либо проверенный AddIn.
-В Actions можно указать `addin_run_id` успешной сборки из `rust-addin-build`.
+Сценарий соберёт AddIn из исходного проекта и проверит его. Если есть
+готовая пара DLL и манифеста, передайте её каталог параметром
+`-AddinDirectory`. Для проверки самого архива без сборки используйте
+`-VerifyOnly`. После проверки запуска программ итоговый EXE и его SHA-256
+появятся в `dist/rust/integrated-0.2.0/`. Установка автоматически не начинается.
+Не загружайте этот комплект в публичные артефакты.
 
-Параметр `next` выбирает следующий номер исправления среди `rust-vX.Y.Z`.
-Можно задать более высокую версию вручную. В `dist/rust/` формируются
-`*-windows-x64-Setup.exe` и `.exe.sha256`. ZIP используется для проверки
-состава и запуска программ. Ветка Rust выпускает один установщик Inno Setup.
-Старый MSI для .NET и отдельный OPC Runtime собираются своими процессами.
-Установка, восстановление, обновление и удаление проверяются в CI на
-изолированных тестовых пакетах. Реальный AddIn обязателен для выпуска.
-Публикация черновика через `publish` разрешена процессом только в закрытом репозитории.
+## Автоматизация выпуска
 
-## Evidence перед merge/release
+Изменение [номера беты](../.github/rust-beta.version) в `main` запускает
+[rust-windows-release](../.github/workflows/rust-windows-release.yml).
+Сценарий собирает внешний вариант с профилем `icu-26100`, проверяет архив
+и готовит **черновик** GitHub Prerelease. Публичный выпуск выполняется
+отдельно после решения об условиях распространения. Тег семейства
+`rust-vX.Y.Z-beta.N` отделён от тегов версий .NET. Номер беты входит в имя
+EXE и тег. Числовая версия Inno — `X.Y.Z`, поэтому последовательность бета-версий
+внутри одной версии контролирует GitHub, установщик их не различает.
 
-Успешный предыдущий N+1 [run40253303600](https://github.com/boogy777-lgtm/iCemDataMonitor/actions/runs/40253303600)
-относится к предыдущему head. Для слияния C11 необходимы публикация exact commit и успешные обязательные
-Windows jobs; актуальный verdict — в [PR44](https://github.com/boogy777-lgtm/iCemDataMonitor/pull/44). Нельзя объявлять новый head
-проверенным по старому run. [C11](LEGACY_REFACTORING_C11.ru.md) фиксирует source
-retirement; manifest/ledger сохраняют настоящую provenance.
+При ручном запуске из `main` значение `version=beta` берётся из файла,
+`publish=false` оставляет только артефакты Actions. Артефакты публичного
+репозитория доступны читателям. Для встроенной DLL в закрытом репозитории
+выберите либо `sdk_runner=true`, либо `addin_run_id` успешной ручной сборки
+`rust-addin-build`. Сверьте [профиль целевой ОС](../rust/docs/ORDINAL_PROVIDERS_2026-11-11.ru.md).
+Как теги, так и черновики резервируют версии. Перезапись запрещена.
+
+Проверки Inno используют изолированные тестовые пакеты. Для приёмки нужны
+загрузка DLL в iCem, чтение реального MMF, подключение второго ПК,
+проверка интерфейса оператором и откат. Общий OPC Runtime MSI не входит
+в Setup. В открытом CI для него выполняются только проверки изоляции и
+обработки журналов. Испытания установки MSI остаются в закрытом CI.
 
 ## Legacy reference release
 

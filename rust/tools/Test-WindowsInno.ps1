@@ -59,15 +59,19 @@ function Assert-DaIdentity {
     }
 }
 
-function New-TestInstaller([string] $Version) {
+function New-TestInstaller([string] $Version, [switch] $ExternalAddin) {
+    $Bundle = if ($ExternalAddin) { @{ ExternalAddin = $true } } else { @{ AddinDirectory = $Fixture.addin } }
     $Archive = New-WindowsArchive -RepositoryRoot $Fixture.repo -BinaryDirectory $Fixture.bins `
-        -AddinDirectory $Fixture.addin -OutputDirectory $Output -Version $Version -Commit ('1' * 40) `
+        @Bundle -OutputDirectory $Output -Version $Version -Commit ('1' * 40) `
         -Compiler 'synthetic Inno fixture' -OrdinalProvider 'icu-19045'
     $Payload = Join-Path $Work $Version
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive.archive, $Payload)
-    $Manifest = Test-WindowsPayload $Payload
+    $Manifest = Test-WindowsPayload $Payload -ExternalAddin:$ExternalAddin -RepositoryRoot $Fixture.repo
+    if ($ExternalAddin -and (Test-Path -LiteralPath (Join-Path $Payload 'addin'))) {
+        throw 'External AddIn archive must not contain the bundle'
+    }
     $Build = & (Join-Path $PSScriptRoot 'Build-WindowsInno.ps1') -Archive $Archive.archive `
-        -OutputDirectory $Output -CompilerPath $Iscc -FixtureRoot $Fixture.repo -FixtureId $Id
+        -OutputDirectory $Output -CompilerPath $Iscc -FixtureRoot $Fixture.repo -FixtureId $Id -ExternalAddin:$ExternalAddin
     $Hash = (Get-FileHash -LiteralPath $Build.setup -Algorithm SHA256).Hash
     if ([version](Get-Item -LiteralPath $Build.setup).VersionInfo.FileVersion -ne [version]"$Version.0") {
         throw 'Incorrect Inno Setup version resource'
@@ -124,6 +128,13 @@ function Assert-Installed($Expected, [switch] $WithLegacyFile) {
         }
     }
     if (Test-Path -LiteralPath (Join-Path $App "addin/$AddinName")) { throw 'Duplicate AddIn under application directory' }
+    if ($Expected.manifest.schema_version -eq 3) {
+        $Pin = $Expected.manifest.external_addin
+        if ((Get-FileHash -LiteralPath $Addin).Hash -ine $Pin.dll_sha256 -or
+            (Get-FileHash -LiteralPath (Join-Path $App 'addin/addin-manifest.json')).Hash -ine $Pin.manifest_sha256) {
+            throw 'External AddIn pair missing or incorrect at installed destinations'
+        }
+    }
     if ($WithLegacyFile) {
         Assert-Unchanged $LegacyNetworkFile 'unmanaged settings'
     } elseif (Test-Path -LiteralPath $LegacyNetworkFile) {
@@ -131,6 +142,58 @@ function Assert-Installed($Expected, [switch] $WithLegacyFile) {
     }
     Assert-Unchanged $Foreign 'other module'
     Assert-Unchanged $Config 'operator configuration'
+}
+
+function Assert-Uninstalled {
+    if ((Test-Path -LiteralPath "HKLM:\$ProgKey") -or (Test-Path -LiteralPath "HKLM:\$ClassKey")) {
+        throw 'Uninstall left the owned OPC DA identity'
+    }
+    Assert-Unchanged $LegacyNetworkFile 'unmanaged settings'
+    Assert-Unchanged $Config 'operator configuration'
+    Assert-Unchanged $Foreign 'other module'
+    if ((Test-Path -LiteralPath $Registration) -or (Test-Path -LiteralPath $Addin) -or
+        @(Get-ChildItem -LiteralPath $App -File -Force -Recurse).Count -ne 2 -or
+        @(Get-ChildItem -LiteralPath $Modules -File -Force -Recurse).Count -ne 1) {
+        throw 'Uninstall left installer-owned files or registration'
+    }
+}
+
+function Test-ExternalInstaller {
+    # Pin only the synthetic pair in the disposable repository. No SDK files are staged.
+    $Dll = Join-Path $Fixture.addin $AddinName
+    $Manifest = Join-Path $Fixture.addin 'addin-manifest.json'
+    $Pin = [ordered]@{
+        dll_sha256 = (Get-FileHash -LiteralPath $Dll).Hash.ToLowerInvariant()
+        manifest_sha256 = (Get-FileHash -LiteralPath $Manifest).Hash.ToLowerInvariant()
+        dll_bytes = (Get-Item -LiteralPath $Dll).Length
+        source_commit = '1' * 40
+    }
+    [IO.File]::WriteAllText((Join-Path $Fixture.repo 'rust/installer/external-addin.json'), ($Pin | ConvertTo-Json))
+    $External = New-TestInstaller '0.1.11' -ExternalAddin
+    $Source = Join-Path $Output 'addin'
+    $Reject = 'External AddIn verification failed'
+    Invoke-Inno $External.setup 'external-missing' $Paths $Reject
+    Assert-Uninstalled
+    Copy-Item -LiteralPath $Fixture.addin -Destination $Source -Recurse
+    foreach ($Name in $AddinName, 'addin-manifest.json') {
+        $File = Join-Path $Source $Name
+        $Bytes = [IO.File]::ReadAllBytes($File)
+        $Bytes[0] = $Bytes[0] -bxor 1
+        [IO.File]::WriteAllBytes($File, $Bytes)
+        Invoke-Inno $External.setup "external-modified-$Name" $Paths $Reject
+        Assert-Uninstalled
+        Copy-Item -LiteralPath (Join-Path $Fixture.addin $Name) -Destination $File -Force
+    }
+    Invoke-Inno $External.setup 'external-install' $Paths
+    Assert-Installed $External -WithLegacyFile
+    Remove-Item -LiteralPath $Addin
+    [IO.File]::WriteAllText((Join-Path $App 'addin/addin-manifest.json'), 'damaged')
+    Invoke-Inno $External.setup 'external-repair'
+    Assert-Installed $External -WithLegacyFile
+    # Removing the installation must not depend on continued availability of the bundle.
+    Remove-Item -LiteralPath $Source -Recurse -Force
+    Invoke-Inno $Uninstall 'external-uninstall'
+    Assert-Uninstalled
 }
 
 try {
@@ -167,17 +230,8 @@ try {
     Assert-Installed $Next -WithLegacyFile
 
     Invoke-Inno $Uninstall 'uninstall'
-    if ((Test-Path -LiteralPath "HKLM:\$ProgKey") -or (Test-Path -LiteralPath "HKLM:\$ClassKey")) {
-        throw 'Uninstall left the owned OPC DA identity'
-    }
-    Assert-Unchanged $LegacyNetworkFile 'unmanaged settings'
-    Assert-Unchanged $Config 'operator configuration'
-    Assert-Unchanged $Foreign 'other module'
-    if ((Test-Path -LiteralPath $Registration) -or (Test-Path -LiteralPath $Addin) -or
-        @(Get-ChildItem -LiteralPath $App -File -Force -Recurse).Count -ne 2 -or
-        @(Get-ChildItem -LiteralPath $Modules -File -Force -Recurse).Count -ne 1) {
-        throw 'Uninstall left installer-owned files or registration'
-    }
+    Assert-Uninstalled
+    Test-ExternalInstaller
     # Do not claim a foreign identity or install only the other half of the pair.
     $OtherId = [guid]::NewGuid().ToString('B')
     $Mapping = "HKEY_LOCAL_MACHINE\$ProgKey\CLSID"

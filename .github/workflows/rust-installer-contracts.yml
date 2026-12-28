@@ -21,6 +21,10 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
+      - name: Validate beta ordering and offline completion
+        run: |
+          ./tools/Test-BetaVersion.ps1
+          ./tools/Test-BetaCompletion.ps1
       - name: Native Inno Setup install, repair, upgrade, downgrade rejection and uninstall
         run: ./tools/Test-WindowsInno.ps1
       - name: Full payload, AddIn provenance and native MSI ownership contracts

@@ -1,5 +1,7 @@
 # iCem Data Monitor — Rust workspace
 
+**[Бета для Windows x64](../docs/release.md)**. Внешнему установщику нужна папка `addin` рядом с EXE. Единый EXE можно собрать на машине с iCem без повторной компиляции Rust.
+
 [Профили станции, сертификаты, автозапуск и восстановление после сбоя](docs/STATION_RECOVERY.ru.md)
 
 После первого запуска новой станции работает только OPC UA.
@@ -62,7 +64,7 @@ pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
 ```
 
 Нужны .NET SDK, Inno Setup 6.7.4 и настоящий iCem SDK либо проверенный
-комплект AddIn. Пакет включает оригинальный net48 AddIn. В `dist/rust/`
+комплект AddIn. Полный пакет включает оригинальный net48 AddIn. В `dist/rust/`
 появятся `*-Setup.exe` и контрольная сумма SHA-256. ZIP служит для проверки.
 [Порядок сборки](installer/README.md) и [настройка внешнего доступа](docs/STATION_RECOVERY.ru.md).
 

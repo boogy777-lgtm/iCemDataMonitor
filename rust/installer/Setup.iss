@@ -13,6 +13,9 @@
   #define StationDir "{commonappdata}\Halliburton\iCem\DataMonitoring"
 #endif
 #define AddIn "Burservis.iCem.DataMonitor.dll"
+#ifdef ExternalAddin
+  #define AddinManifest "addin-manifest.json"
+#endif
 
 [Setup]
 AppId={#ProductId}
@@ -54,11 +57,22 @@ en.Move=To move the application or AddIn, uninstall the current version first.
 ru.Move=Для переноса приложения или AddIn в другую папку сначала удалите установленную версию.
 en.Older=The installed version is newer or its version could not be verified.
 ru.Older=Установлена более новая версия или не удалось проверить номер версии.
+#ifdef ExternalAddin
+en.BadBundle=Place the original {#AddIn} and {#AddinManifest} in the addin folder beside Setup. A file is missing, unreadable or has the wrong checksum.
+ru.BadBundle=Поместите исходные файлы {#AddIn} и {#AddinManifest} в папку addin рядом с установщиком. Файл отсутствует, недоступен или имеет неверную контрольную сумму.
+en.BadInstall=AddIn installation is incomplete. Close iCem, check both source files and run Setup again to repair it.
+ru.BadInstall=Установка AddIn не завершена. Закройте iCem, проверьте оба исходных файла и повторно запустите установщик для восстановления.
+#endif
 
 [Dirs]
 Name: "{#StationDir}"; Permissions: users-modify; Flags: uninsneveruninstall
 
 [Files]
+#ifdef ExternalAddin
+; Hash verifies the bytes as Setup copies each file. ExternalSize only gives progress information.
+Source: "{src}\addin\{#AddIn}"; DestDir: "{code:GetIcemDir}\Bin\Modules"; ExternalSize: {#AddinBytes}; Hash: "{#AddinHash}"; Flags: external ignoreversion
+Source: "{src}\addin\{#AddinManifest}"; DestDir: "{app}\addin"; Hash: "{#AddinManifestHash}"; Flags: external ignoreversion
+#endif
 #include "Payload.iss"
 
 #ifndef FixtureId
@@ -192,6 +206,37 @@ begin
             IsMsiProductInstalled('{7DDC9268-182F-432C-AD9A-E61BBC967F1A}', 0);
 end;
 
+#ifdef ExternalAddin
+function ValidAddinPair(const DllDir, ManifestDir: String): Boolean;
+var
+  DllPath, ManifestPath: String;
+  Size: Int64;
+begin
+  Result := False;
+  DllPath := AddBackslash(DllDir) + '{#AddIn}';
+  ManifestPath := AddBackslash(ManifestDir) + '{#AddinManifest}';
+  try
+    if not FileSize64(DllPath, Size) or (Size <> {#AddinBytes}) then exit;
+    if not FileSize64(ManifestPath, Size) or (Size <= 0) or (Size > 1048576) then exit;
+    Result := (CompareText(GetSHA256OfFile(DllPath), '{#AddinHash}') = 0) and
+              (CompareText(GetSHA256OfFile(ManifestPath), '{#AddinManifestHash}') = 0);
+  except
+    Log('Cannot check external AddIn files: ' + GetExceptionMessage);
+  end;
+end;
+
+// Inno allows interactive users to skip a failed copy. Never report that as success.
+function GetCustomSetupExitCode: Integer;
+begin
+  Result := 0;
+  if not ValidAddinPair(AddBackslash(GetIcemDir('')) + 'Bin\Modules', ExpandConstant('{app}\addin')) then begin
+    Result := 10;
+    Log('Installed AddIn verification failed');
+    SuppressibleMsgBox(CustomMessage('BadInstall'), mbError, MB_OK, IDOK);
+  end;
+end;
+#endif
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Current, SavedApp, SavedVendor, App: String;
@@ -222,4 +267,12 @@ begin
     Log('Existing AddIn or runtime file');
     Result := CustomMessage('Conflict');
   end;
+#ifdef ExternalAddin
+  if Result = '' then begin
+    if not ValidAddinPair(ExpandConstant('{src}\addin'), ExpandConstant('{src}\addin')) then begin
+      Log('External AddIn verification failed');
+      Result := CustomMessage('BadBundle');
+    end;
+  end;
+#endif
 end;

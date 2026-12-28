@@ -1,11 +1,12 @@
 #requires -Version 7.4
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Embedded')]
 param(
     [Parameter(Mandatory)]
     [ValidatePattern('^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$')]
     [string] $Version,
     [string] $OutputDirectory,
-    [string] $AddinDirectory,
+    [Parameter(ParameterSetName = 'Embedded')] [string] $AddinDirectory,
+    [Parameter(Mandatory, ParameterSetName = 'External')] [switch] $ExternalAddin,
     [string] $CompilerPath,
     [ValidateSet('icu-19045', 'icu-26100', IgnoreCase = $false)]
     [string] $OrdinalProvider = 'icu-19045'
@@ -33,12 +34,18 @@ try {
     if ($env:RUSTFLAGS -or $env:CARGO_ENCODED_RUSTFLAGS -or $SavedFlags) {
         throw 'Release requires RUSTFLAGS, CARGO_ENCODED_RUSTFLAGS and target RUSTFLAGS to be unset; static CRT flags are owned by this script.'
     }
-    if (-not $AddinDirectory) {
+    if (-not $ExternalAddin -and -not $AddinDirectory) {
         $AddinWork = Join-Path ([IO.Path]::GetTempPath()) ('icem-release-addin-' + [guid]::NewGuid().ToString('N'))
         & (Join-Path $RepositoryRoot 'shared/icem-addin/tools/Build-LegacyAddin.ps1') -OutputDirectory $AddinWork
         $AddinDirectory = $AddinWork
     }
-    $null = Test-LegacyAddinBundle $AddinDirectory $RepositoryRoot
+    if ($ExternalAddin) {
+        & (Join-Path $PSScriptRoot 'Test-ExternalAddinInputs.ps1')
+        $Source = @{ ExternalAddin = $true }
+    } else {
+        $null = Test-LegacyAddinBundle $AddinDirectory $RepositoryRoot
+        $Source = @{ AddinDirectory = $AddinDirectory }
+    }
     $Iscc = & (Join-Path $PSScriptRoot 'Resolve-InnoCompiler.ps1') -CompilerPath $CompilerPath
     & rustup show
     if ($LASTEXITCODE -ne 0) { throw 'Pinned toolchain installation failed.' }
@@ -65,10 +72,10 @@ try {
     & cargo @Build
     if ($LASTEXITCODE -ne 0) { throw 'Windows release compilation failed.' }
     $Built = Join-Path $Root "target/$($Plan.target)/release"
-    $Result = New-WindowsArchive -RepositoryRoot $RepositoryRoot -BinaryDirectory $Built -AddinDirectory $AddinDirectory -OutputDirectory $OutputDirectory -Version $Version -Commit $Commit.Trim() -Compiler $Compiler -OrdinalProvider $OrdinalProvider
+    $Result = New-WindowsArchive -RepositoryRoot $RepositoryRoot -BinaryDirectory $Built @Source -OutputDirectory $OutputDirectory -Version $Version -Commit $Commit.Trim() -Compiler $Compiler -OrdinalProvider $OrdinalProvider
     Write-Host "Windows x64 archive: $($Result.archive)"
     Write-Host "SHA256: $($Result.sha256)"
-    $Setup = & (Join-Path $PSScriptRoot 'Build-WindowsInno.ps1') -Archive $Result.archive -OutputDirectory $OutputDirectory -CompilerPath $Iscc
+    $Setup = & (Join-Path $PSScriptRoot 'Build-WindowsInno.ps1') -Archive $Result.archive -OutputDirectory $OutputDirectory -CompilerPath $Iscc -ExternalAddin:$ExternalAddin
     return [pscustomobject]@{ archive = $Result.archive; archive_checksum = $Result.checksum; setup = $Setup.setup; setup_checksum = $Setup.checksum; version = $Version; ordinal_identity_provider = $OrdinalProvider }
 } finally {
     [Environment]::SetEnvironmentVariable('CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS', $SavedFlags)
