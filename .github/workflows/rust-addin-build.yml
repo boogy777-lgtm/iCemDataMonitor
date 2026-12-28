@@ -5,6 +5,8 @@ permissions:
   contents: read
 jobs:
   net48-addin:
+    # A GitHub Actions artifact inherits the repository's read permissions.
+    if: github.event.repository.private == true && github.ref == 'refs/heads/main'
     runs-on: [self-hosted, Windows, X64, icem-sdk]
     timeout-minutes: 15
     steps:

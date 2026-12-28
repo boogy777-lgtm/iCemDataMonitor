@@ -17,7 +17,18 @@ jobs:
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v5
+      - name: Check isolation and acceptance contracts without building Runtime
+        shell: pwsh
+        run: |
+          ./shared/opc-runtime/tools/Test-SharedOpcRuntimeSafety.ps1
+          ./shared/opc-runtime/tools/Test-SharedOpcAcceptance.ps1
+      - name: Report scope of public CI
+        if: github.event.repository.private != true
+        shell: pwsh
+        run: |
+          'Public CI checks isolation only. Runtime MSI build and disposable installation were not run.' >> $env:GITHUB_STEP_SUMMARY
       - name: Require private CI before building or uploading Runtime binaries
+        if: github.event.repository.private == true
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -25,6 +36,7 @@ jobs:
           Assert-SharedOpcPrivateCi ([IO.File]::ReadAllText($env:GITHUB_EVENT_PATH)) $env:GITHUB_REPOSITORY
   build-blocked-runtime:
     needs: require-private-ci
+    if: github.event.repository.private == true
     runs-on: windows-2022
     timeout-minutes: 60
     outputs:
@@ -34,11 +46,6 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 8.0.423
-      - name: Verify test isolation and unchanged production block (no installation)
-        shell: pwsh
-        run: |
-          ./shared/opc-runtime/tools/Test-SharedOpcRuntimeSafety.ps1
-          ./shared/opc-runtime/tools/Test-SharedOpcAcceptance.ps1
       - id: matrix
         shell: pwsh
         run: |
