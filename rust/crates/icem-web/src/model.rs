@@ -67,10 +67,15 @@ pub(crate) struct Store {
 }
 #[derive(Clone)]
 pub struct WebState {
+    #[cfg(any(windows, test))]
+    pub(crate) desktop_endpoint: crate::desktop_endpoint::EndpointSlot,
     pub(crate) console_requests: Option<mpsc::SyncSender<ConsoleRequest>>,
     pub(crate) log_requests: Option<mpsc::SyncSender<crate::log_control::LogRequest>>,
+    pub(crate) protocol_requests:
+        Option<mpsc::SyncSender<crate::protocol_control::ProtocolRequest>>,
     /// Read-once startup capability. Deferred Web toggles cannot change routes/history.
     pub(crate) web_enabled: bool,
+    desktop_history: bool,
     pub(crate) boot: crate::BootStages,
     pub(crate) navigation: crate::navigation::Navigation,
     pub(crate) requests: mpsc::SyncSender<ReadRequest>,
@@ -92,9 +97,13 @@ impl WebState {
         let (shutdown, _) = tokio::sync::watch::channel(false);
         (
             Self {
+                #[cfg(any(windows, test))]
+                desktop_endpoint: Arc::new(Mutex::new(None)),
                 console_requests: None,
                 log_requests: None,
+                protocol_requests: None,
                 web_enabled: layers.web,
+                desktop_history: false,
                 boot: crate::BootStages::default(),
                 navigation: crate::navigation::Navigation::default(),
                 requests,
@@ -118,6 +127,10 @@ impl WebState {
     }
     pub fn attach_navigation(&mut self, signals: Arc<dyn crate::navigation::ShellSignals>) {
         self.navigation = crate::navigation::Navigation::new(signals);
+    }
+    /// Sample the same bounded history for local Shell even with no HTTP listener.
+    pub fn enable_desktop_history(&mut self) {
+        self.desktop_history = true;
     }
     pub fn attach_boot(&mut self, boot: crate::BootStages) {
         self.boot = boot;
@@ -189,7 +202,7 @@ impl WebState {
             };
             health.baseline = Some(header[3]);
             health.header = header;
-            if self.web_enabled {
+            if self.web_enabled || self.desktop_history {
                 for addr in (4..600).step_by(2) {
                     let value = if addr == 4 {
                         snapshot.unix_seconds().map(|x| x as f32)

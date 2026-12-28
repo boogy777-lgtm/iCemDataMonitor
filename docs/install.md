@@ -1,65 +1,57 @@
-# Установка Windows candidate
+# Установка iCem Data Monitor для Windows x64
 
-Текущий пакет — Rust applications + оригинальный net48 AddIn.
-Полный и поддерживаемый runbook: [rust/installer/README.md](../rust/installer/README.md).
-Это development candidate с именами `*-dev.exe`; наличие MSI не закрывает
-production cutover, реальные SDK/iCem/hardware/UI/operator gates.
+**[Бета для Windows x64](release.md)**. Внешнему установщику нужна папка `addin` рядом с EXE. Единый EXE можно собрать на машине с iCem без повторной компиляции Rust.
 
-Требуются Windows x64, vendor iCem с .NET Framework 4.8 для AddIn,
-административные права для per-machine MSI. COM-стенд использует внешнюю пару
-драйвера com0com; LAN capture/emission требует Npcap. Rust desktop использует GPUI.
-Legacy .NET 10/WinAppSDK/WebView2 prerequisites относятся к отдельному старому MSI.
+Для Rust используется Inno Setup. Сборка для стенда содержит Host, Shell,
+эмулятор, отдельный процесс OPC DA и оригинальный AddIn для .NET Framework 4.8.
+Понадобятся установленный iCem и права администратора. После сборки установщик
+`*-windows-x64-Setup.exe` и файл `.exe.sha256` находятся в `dist/rust/` от корня
+репозитория.
+[Порядок сборки и проверки пакета](../rust/installer/README.md).
 
-## Сборка полного пакета
+1. Закройте iCem и приложения монитора. Сохраните копию данных станции. Если
+   установлен прежний MSI Data Monitor, удалите его через «Установленные приложения».
+   Установщик блокирует обе версии MSI и не заменяет чужую DLL.
+2. Запустите `*-windows-x64-Setup.exe`. Выберите каталог iCem, в котором лежит
+   папка `Bin`. Модуль попадёт в `Bin\Modules\Burservis.iCem.DataMonitor.dll`.
+3. При необходимости включите ярлык Shell и запуск Host при входе пользователя.
+   Запустите iCem и Shell. Shell запускает отсутствующий Host. Эмулятор запускается
+   отдельно. Параметры COM и Npcap зависят от стенда.
 
-Windows x64, PowerShell 7.4+, MSVC/Windows SDK, Rust pin, .NET SDK и WiX 5.0.2:
+По умолчанию программы находятся в `%ProgramFiles%\Burservis\iCem Data Monitor`.
+Путь данных сохранён в `%ProgramData%\Halliburton\iCem\DataMonitoring`.
+Host создаёт отсутствующий `config.ini` при первом запуске. Файлом `Data.dat`
+управляет AddIn. Установщик не запрашивает IP и не меняет правила брандмауэра.
 
-```powershell
-pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
-```
-
-Без реального iCem SDK либо verified SDK-built AddIn bundle сборка завершается
-ошибкой. Порядок подготовки bundle и проверки provenance описаны в runbook.
-Артефакт: `dist/rust/iCemDataMonitor-rust-dev-0.1.0-windows-x64.msi` + SHA256.
-ZIP — промежуточный build artifact. Synthetic CI DLL не является release AddIn.
-
-## Пути и запуск
-
-| Что | Куда |
-|---|---|
-| Host/Shell, данные/конфиг/логи | `%ProgramData%\Halliburton\iCem\DataMonitoring` (`MONITORROOT`) |
-| Emulator catalogs | Отдельная role path `emulator/templates/` внутри runtime |
-| AddIn | `[ICEMDIR]\Bin\Modules\Burservis.iCem.DataMonitor.dll` |
-| AddIn provenance | runtime `addin/` |
-
-MSI не создаёт `config.ini` или `Data.dat`. Shell запускает отсутствующий Host;
-самостоятельный emulator запускается отдельно. Использовать launcher paths из
-manifest/runbook. Modbus по умолчанию :502, Web loopback :8090.
+Для тихой установки выполните команду из каталога сборки.
 
 ```powershell
-msiexec /i iCemDataMonitor-rust-dev-0.1.0-windows-x64.msi /qn /l*v install.log
+.\iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe /VERYSILENT /NORESTART /ICEMDIR="C:\Program Files\Halliburton\iCem"
 ```
 
-Desktop shortcut и HKCU Host autostart опциональны, default OFF. Emulator не
-автозапускается. Повторная установка ремонтирует missing/corrupt owned files.
-Upgrade N→N+1 сохраняет paths/options; downgrade блокируется. Удаление убирает
-MSI-owned resources и сохраняет пользовательские config/data/logs.
-Restart Manager сначала просит graceful shutdown; force — явная опция конкретной
-операции. В полном UI при занятых файлах стандартный диалог Files in Use
-требует отдельно выбрать «Close the applications and attempt to restart them»
-и нажать OK; checkbox force это подтверждение не пропускает. Отмена до execute sequence не останавливает владельцев файлов;
-после закрытия Restart Manager rollback не восстанавливает состояние процессов. Reboot-required не считается успешным
-завершением release gate. Установленный legacy MSI обнаруживается и блокирует
-Rust MSI: автоматического production cutover нет.
+На новой станции запустите Shell и откройте с другого компьютера
+`opc.tcp://ИМЯ-СТАНЦИИ:4840/`. Выберите Anonymous и None. Узлы `Bus → varN`
+появятся при поступлении данных из MMF. Доступны чтение, подписки и временная
+запись без пароля и шифрования. Следующее успешное чтение MMF вернёт исходные
+значения. Доступ к порту определяют правила сети.
+Остальные службы включите в Shell по необходимости. Параметры существующего
+INI при обновлении сохраняются.
 
-Отдельный legacy builder `installer/build-msi.ps1` и workflow `release.yml`
-сохранены для reference compatibility; их GUID и runtime handoff
-не являются политикой Rust MSI. [Релиз](release.md), [конфигурация](config.md).
+При `modbus_on=1` Host принимает подключения на всех IPv4-интерфейсах.
+На клиентской машине укажите сетевое имя станции или её доступный адрес
+и порт `modbus_port` из INI (по умолчанию 502). FC03 и FC04 читают общее
+зеркало. FC06 и FC16 меняют его до следующего свежего скана активной зоны. Запись в MMF отсутствует.
+[Настройки остальных протоколов](../rust/docs/STATION_RECOVERY.ru.md).
 
+Повторный запуск восстанавливает файлы программы. Обновление сохраняет
+пути и выбранные опции. Переход на младшую версию блокируется.
+Для переноса в другую папку сначала удалите приложение. Данные станции при
+удалении сохраняются. Ранее выпущенные MSI не распознают Inno Setup.
+Не устанавливайте их поверх этой версии.
 
 ## Legacy MSI: исправленный цикл установки
 
-`installer/build-msi.ps1` сохраняет прежний UpgradeCode, ProgramData layout,
+`dotnet/installer/build-msi.ps1` сохраняет прежний UpgradeCode, ProgramData layout,
 скрытую ARP-запись и разрешённый downgrade. Замена версии теперь выполняется
 внутри MSI transaction: ошибка нового пакета откатывает удаление старого.
 Повторный запуск того же MSI ремонтирует owned files; новый build той же версии

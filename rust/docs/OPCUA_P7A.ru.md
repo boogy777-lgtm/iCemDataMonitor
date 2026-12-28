@@ -1,4 +1,19 @@
-# P7a: read-only OPC UA consumer
+# P7a. Явный профиль OPC UA для чтения
+
+Для обычного запуска действуют [штатные настройки станции](STATION_RECOVERY.ru.md).
+Сервер принимает Anonymous/None на порту 4840 по IPv4 и IPv6.
+При отсутствии поддержки двух семейств адресов используется IPv4.
+
+Штатный слушатель в `apps/host/src/station_network.rs` использует уже
+закреплённую в Cargo.lock библиотеку `socket2 0.6.5` (MIT или Apache-2.0)
+без дополнительных возможностей. Безопасный API настраивает `IPV6_V6ONLY`
+до привязки порта и передаёт один TCP-сокет серверу `async-opcua`.
+Низкоуровневые вызовы WinSock и libc остаются внутри зависимости.
+Тест подключается по обоим доступным семействам, отдельный клиент проверяет
+опубликованное имя станции. Явные профили используют только свой адрес.
+Доступна временная запись в `varN`. Ниже описан исходный этап с явным профилем.
+
+[Профили станции, сертификаты, автозапуск и восстановление после сбоя](STATION_RECOVERY.ru.md)
 
 **Текущий статус, 26 октября 2026:** согласованный software scope и N+1 v1.7
 реализованы; [tracker](NPLUS1_TRACKER.ru.md) содержит точные checkpoints.
@@ -15,7 +30,7 @@ server FreeOpcUa async-opcua 0.19.0. В Host добавлены только opt
 Web, AddIn и frozen INI не менялись. Acquisition остаётся единственным, 200 мс;
 клиентские Read/sampling/subscriptions не имеют доступа к MMF/source.
 
-## Запуск и профиль
+## Запуск с локальным профилем
 
 Из `rust/`, exact Rust 1.99.1:
 
@@ -34,8 +49,7 @@ unknown/duplicate/null/wrong-type fields отклоняются с config exit2 
 `update_interval_ms` — 50..60000. Повторный CLI option отклоняется.
 
 Это явный локальный test/development профиль: anonymous, SecurityPolicy None,
-MessageSecurityMode None. Secure certificate/authentication configuration и remote
-binding не реализованы; удалённый адрес всегда отклоняется. Никаких sample keys
+MessageSecurityMode None. Для сетевого адреса выберите отдельный [профиль X.509](examples/opcua-x509.json). Никаких sample keys
 не генерируется. SDK может создавать собственные default PKI directories; этот
 профиль не использует сертификаты для защиты соединения. Новые license obligations
 MPL-2.0 относятся к SDK: сохранять notices/source obligations при распространении;

@@ -12,14 +12,14 @@ Import-Module (Join-Path $PSScriptRoot 'WindowsPackagingFixture.psm1') -Force
 $Work = Join-Path ([IO.Path]::GetTempPath()) ('icem-msi-contract-' + [guid]::NewGuid().ToString('N'))
 try {
     $Fixture = New-WindowsPackagingFixture $Work
-    $Archive = New-WindowsArchive -RepositoryRoot $Fixture.repo -BinaryDirectory $Fixture.bins -AddinDirectory $Fixture.addin -OutputDirectory (Join-Path $Work 'out') -Version 0.1.0 -Commit ('1' * 40) -Compiler 'SYNTHETIC CONTRACT FIXTURE; NOT A RELEASE'
+    $Archive = New-WindowsArchive -RepositoryRoot $Fixture.repo -BinaryDirectory $Fixture.bins -AddinDirectory $Fixture.addin -OutputDirectory (Join-Path $Work 'out') -Version 0.1.0 -Commit ('1' * 40) -Compiler 'SYNTHETIC CONTRACT FIXTURE; NOT A RELEASE' -OrdinalProvider 'icu-19045'
     $Payload = Join-Path $Work 'payload'
     [IO.Compression.ZipFile]::ExtractToDirectory($Archive.archive, $Payload)
     $First = Join-Path $Work 'harvest-one'; $Second = Join-Path $Work 'harvest-two'
     $One = [xml](Get-Content -Raw (Write-WindowsInstallerPayload $Payload $Fixture.repo $First))
     $Two = [xml](Get-Content -Raw (Write-WindowsInstallerPayload $Payload $Fixture.repo $Second))
     $LegacyFile = Join-Path $Work 'legacy-payload.wxs'
-    & (Join-Path $Fixture.repo 'installer/gen-payload.ps1') -StageRoot (Join-Path $First 'stage') -OutputPath $LegacyFile -RootFolders @('runtime') -EmulatorFolder '' | Out-Host
+    & (Join-Path $Fixture.repo 'dotnet/installer/gen-payload.ps1') -StageRoot (Join-Path $First 'stage') -OutputPath $LegacyFile -RootFolders @('runtime') -EmulatorFolder '' | Out-Host
     $Legacy = [xml](Get-Content -Raw $LegacyFile)
     $Ns = [Xml.XmlNamespaceManager]::new($One.NameTable); $Ns.AddNamespace('w', 'http://wixtoolset.org/schemas/v4/wxs')
     $LegacyGuids = @($Legacy.SelectNodes('//w:Component', $Ns) | ForEach-Object { [guid]$_.Guid })

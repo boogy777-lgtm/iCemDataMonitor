@@ -1,5 +1,13 @@
 # iCem Data Monitor — Rust workspace
 
+**[Бета для Windows x64](../docs/release.md)**. Внешнему установщику нужна папка `addin` рядом с EXE. Единый EXE можно собрать на машине с iCem без повторной компиляции Rust.
+
+[Профили станции, сертификаты, автозапуск и восстановление после сбоя](docs/STATION_RECOVERY.ru.md)
+
+После первого запуска новой станции работает только OPC UA.
+Для клиента укажите `opc.tcp://ИМЯ-СТАНЦИИ:4840/`, Anonymous, None.
+Остальные службы включаются в Shell.
+
 Текущий application workspace: Rust Host, GPUI Shell и независимый Rust emulator.
 Согласованный software scope и N+1 v1.7 реализованы; Windows final-head CI,
 real SDK/AddIn, hardware/operator/visual acceptance и production cutover —
@@ -24,22 +32,22 @@ reference/build compatibility. [Подробная архитектура](../do
 
 ## Сборка
 
-Windows x64, PowerShell7.4+, Rust1.99.1 (rust-toolchain.toml), MSVC/Windows SDK.
+Windows x64, PowerShell7.6 (.NET 10), Rust1.99.1 (rust-toolchain.toml), MSVC/Windows SDK.
 Из `rust/`:
 
 ```powershell
 cargo fetch --locked
 cargo fmt --all --check
-cargo check --workspace --all-targets --locked --offline
-cargo test --workspace --locked --offline
-cargo clippy --workspace --all-targets --locked --offline -- -D warnings
+cargo check --release --workspace --all-targets --locked --offline
+cargo test --release --workspace --locked --offline
+cargo clippy --release --workspace --all-targets --locked --offline -- -D warnings
 cargo build --release --locked --offline -p icem-host-app -p icem-shell-app -p icem-emulator-app -p icem-opc-da-sidecar
 pwsh -NoProfile -File tools/Verify-Scaffold.ps1 -RequireCompleteBaseline
 ```
 
 Default UI launch использует release layout с `assets/` и
 `emulator/templates/`; `cargo build` сам не раскладывает эти sidecars.
-MSI role `emulator` и `Start-Emulator.ps1` запускают `icem-emulator-engine-dev.exe`.
+Роль `emulator` в пакете и `Start-Emulator.ps1` запускают `icem-emulator-engine-dev.exe`.
 
 Toolchain pin един для workspace/CI; Edition2024, resolver3.
 Application/shared crates запрещают unsafe; единственная собственная native
@@ -47,7 +55,7 @@ Application/shared crates запрещают unsafe; единственная с
 После fetch Rust checks работают offline; browser checks используют npm lockfile.
 Linux tests не являются Windows runtime/UI acceptance.
 
-## Windows MSI
+## Установщик Inno Setup для Windows
 
 Из корня репозитория:
 
@@ -55,10 +63,13 @@ Linux tests не являются Windows runtime/UI acceptance.
 pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
 ```
 
-Дополнительно нужны .NET SDK, WiX5.0.2 и реальный iCem SDK либо verified SDK-built
-AddIn bundle. Полный пакет обязательно содержит исходный net48 AddIn; отсутствие
-DLL фатально. MSI/checksum: `dist/rust/`. ZIP — build intermediate.
-[Runbook, SDK runner и отличие synthetic installer contracts](installer/README.md).
+Нужны .NET SDK, Inno Setup 6.7.4 и настоящий iCem SDK либо проверенный
+комплект AddIn. Полный пакет включает оригинальный net48 AddIn. В `dist/rust/`
+появятся `*-Setup.exe` и контрольная сумма SHA-256. ZIP служит для проверки.
+[Порядок сборки](installer/README.md) и [настройка внешнего доступа](docs/STATION_RECOVERY.ru.md).
+
+Общий OPC Runtime MSI и его lifecycle tooling принадлежат `shared/opc-runtime/`,
+а не application installer Rust. Эта стадия описана в [отчёте о структуре](docs/REPOSITORY_LAYOUT_REORGANIZATION_2026-11-10.ru.md).
 
 ## Документы и статус
 

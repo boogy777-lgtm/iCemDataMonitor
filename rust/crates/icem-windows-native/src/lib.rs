@@ -4,7 +4,9 @@
 #[allow(unsafe_code)]
 mod windows;
 #[cfg(windows)]
-pub use windows::{Mapping, NamedMutex, NamedMutexGuard, NativeError, signal_existing_event};
+pub use windows::{
+    Mapping, NamedMutex, NamedMutexGuard, NativeError, nt_upcase, signal_existing_event,
+};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -18,7 +20,7 @@ pub use pcap::{Adapter, CaptureSession, PacketSession, Pcap, adapter_mac, npcap_
 pub use serial::{SerialPort, serial_ports};
 
 #[cfg(windows)]
-pub use windows::{OwnedEvent, event_exists};
+pub use windows::{OwnedEvent, event_exists, exclusive_socket_address};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -26,7 +28,7 @@ mod console;
 #[cfg(windows)]
 pub use console::{
     ConsoleControl, console_diagnostic, console_restored, console_state, console_visible,
-    inherited_console_visible,
+    inherited_console_state, inherited_console_visible,
 };
 
 #[cfg(windows)]
@@ -39,7 +41,7 @@ pub use autostart::AutostartEntry;
 #[allow(unsafe_code)]
 mod log_directory;
 #[cfg(windows)]
-pub use log_directory::{LogDirectory, LogFile};
+pub use log_directory::{LogDirectory, LogFile, publish_file_no_replace, replace_staged_file};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

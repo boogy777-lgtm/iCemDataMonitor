@@ -1,6 +1,9 @@
 //! Host-only lifecycle registry. No protocol dispatch or source access.
 use std::{
-    collections::BTreeMap,
+    collections::{
+        BTreeMap,
+        btree_map::{Entry, VacantEntry},
+    },
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -20,14 +23,25 @@ pub trait Lifecycle {
     fn stop(&mut self, deadline: Instant) -> Result<(), String>;
 }
 /// Fixed maximum; rejected entries are returned to the caller, never silently lost.
+#[derive(Default)]
 pub struct Registry {
     entries: BTreeMap<ConsumerId, Box<dyn Lifecycle>>,
 }
 pub const MAX_CONSUMERS: usize = 16;
 impl Registry {
     pub fn new() -> Self {
-        Self {
-            entries: BTreeMap::new(),
+        Self::default()
+    }
+    fn vacant(
+        &mut self,
+        id: ConsumerId,
+    ) -> Option<VacantEntry<'_, ConsumerId, Box<dyn Lifecycle>>> {
+        if self.entries.len() >= MAX_CONSUMERS {
+            return None;
+        }
+        match self.entries.entry(id) {
+            Entry::Vacant(slot) => Some(slot),
+            Entry::Occupied(_) => None,
         }
     }
     pub fn register(
@@ -35,14 +49,46 @@ impl Registry {
         id: ConsumerId,
         handle: Box<dyn Lifecycle>,
     ) -> Result<(), Box<dyn Lifecycle>> {
-        if self.entries.len() == MAX_CONSUMERS || self.entries.contains_key(&id) {
+        let Some(slot) = self.vacant(id) else {
             return Err(handle);
+        };
+        slot.insert(handle);
+        Ok(())
+    }
+    /// Reserve capacity before creating an OS resource. A failed initialization
+    /// still leaves an owner until stop confirms that the resource was released.
+    pub fn start_owned<T: Lifecycle + 'static>(
+        &mut self,
+        id: ConsumerId,
+        create: impl FnOnce() -> Result<T, String>,
+        initialize: impl FnOnce(&mut T) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let slot = self
+            .vacant(id)
+            .ok_or("Consumer registry duplicate or full")?;
+        let mut owner = Box::new(create()?);
+        let result = initialize(&mut owner);
+        slot.insert(owner);
+        if let Err(error) = result {
+            return match self.stop_one(id, Instant::now() + Duration::from_secs(1)) {
+                Ok(()) => Err(error),
+                Err(stop) => Err(format!(
+                    "{error}. Stop failed: {stop}. Stop before retrying."
+                )),
+            };
         }
-        self.entries.insert(id, handle);
         Ok(())
     }
     pub fn status(&self, id: ConsumerId) -> Option<Status> {
         self.entries.get(&id).map(|entry| entry.status())
+    }
+    /// A failed stop keeps the owner registered for later cleanup.
+    pub fn stop_one(&mut self, id: ConsumerId, deadline: Instant) -> Result<(), String> {
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.stop(deadline)?;
+            self.entries.remove(&id);
+        }
+        Ok(())
     }
     /// Cancel every consumer first. One slow stop cannot delay another cancellation.
     /// A single shared deadline bounds the entire drain; failed handles stay registered.
@@ -143,6 +189,88 @@ mod tests {
         net::{TcpListener, TcpStream},
     };
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+    #[test]
+    fn stop_one_retains_failed_owner_and_does_not_touch_neighbor() -> TestResult {
+        struct Owner {
+            calls: Arc<std::sync::atomic::AtomicUsize>,
+            fail: bool,
+        }
+        impl Lifecycle for Owner {
+            fn status(&self) -> Status {
+                Status::Running
+            }
+            fn cancel(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn stop(&mut self, _: Instant) -> Result<(), String> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if std::mem::replace(&mut self.fail, false) {
+                    Err("deadline".into())
+                } else {
+                    Ok(())
+                }
+            }
+        }
+        let a = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let b = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut registry = Registry::new();
+        assert!(
+            registry
+                .register(
+                    ConsumerId("a"),
+                    Box::new(Owner {
+                        calls: a.clone(),
+                        fail: true
+                    })
+                )
+                .is_ok()
+        );
+        assert!(
+            registry
+                .register(
+                    ConsumerId("b"),
+                    Box::new(Owner {
+                        calls: b.clone(),
+                        fail: false
+                    })
+                )
+                .is_ok()
+        );
+        assert!(registry.stop_one(ConsumerId("a"), Instant::now()).is_err());
+        assert_eq!(registry.status(ConsumerId("a")), Some(Status::Running));
+        assert_eq!(b.load(std::sync::atomic::Ordering::SeqCst), 0);
+        registry.stop_one(ConsumerId("a"), Instant::now())?;
+        assert_eq!(registry.status(ConsumerId("a")), None);
+        assert_eq!(registry.status(ConsumerId("b")), Some(Status::Running));
+        assert_eq!(a.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(b.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        let failed = ConsumerId("partial");
+        let mut launches = 0;
+        let mut create = || {
+            launches += 1;
+            Ok(Owner {
+                calls: a.clone(),
+                fail: true,
+            })
+        };
+        let result = registry.start_owned(failed, &mut create, |_| Err("bad handshake".into()));
+        assert!(
+            matches!(result, Err(error) if error.contains("bad handshake") && error.contains("deadline"))
+        );
+        assert!(registry.status(failed).is_some());
+        assert!(
+            registry
+                .start_owned(failed, &mut create, |_| Ok(()))
+                .is_err()
+        );
+        assert_eq!(launches, 1);
+        registry.stop_one(failed, Instant::now())?;
+        assert!(registry.status(failed).is_none());
+        assert_eq!(a.load(std::sync::atomic::Ordering::SeqCst), 4);
+        assert_eq!(b.load(std::sync::atomic::Ordering::SeqCst), 0);
+        Ok(())
+    }
     #[test]
     fn real_typed_adapters_start_fail_cancel_and_release_sockets() -> TestResult {
         let bank = Arc::new(Mutex::new(
@@ -340,6 +468,17 @@ mod tests {
             switches.push((ConsumerId(id), running, cancelled));
         }
         let (_, extra) = ServerHandle::new(None::<Slow>);
+        let mut created = false;
+        let startup = registry.start_owned(
+            ConsumerId("overflow"),
+            || {
+                created = true;
+                Ok(ServerHandle::new(None::<Slow>).1)
+            },
+            |_| Ok(()),
+        );
+        assert!(startup.is_err());
+        assert!(!created);
         assert!(
             registry
                 .register(ConsumerId("overflow"), Box::new(extra))

@@ -72,7 +72,7 @@ def main():
                   platform=platform.platform(), python=sys.version,
                   counterpart_manifest_sha256=hashlib.sha256((HERE / 'windows-counterparts.json').read_bytes()).hexdigest(),
                   mosquitto=manifest['mosquitto'], wheels=manifest['wheels'],
-                  scope='Windows loopback fixture; no live MMF, AddIn or hardware claim')
+                  scope='Windows single-machine fixtures and synthetic .NET MMF producer; no AddIn or hardware claim')
     started = time.monotonic()
     try:
         archive = work / 'mosquitto.tar.gz'
@@ -111,12 +111,18 @@ def main():
             evidence / 'pip-install.log', env=env)
         run([python, '-m', 'pip', '--isolated', 'check'], evidence / 'pip-check.log', env=env)
         run([python, '-m', 'pip', '--isolated', 'list', '--format=json'], evidence / 'python-versions.json', env=env)
+        mqtt = ['--mosquitto', binaries / 'mosquitto.exe', '--subscriber', binaries / 'mosquitto_sub.exe']
         for script, output, extra in (
-            ('nplus1_mqtt_broker.py', 'mqtt.json', ['--mosquitto', binaries / 'mosquitto.exe', '--subscriber', binaries / 'mosquitto_sub.exe']),
-            ('nplus1_opcua_client.py', 'opcua.json', [])):
+            ('nplus1_mqtt_broker.py', 'mqtt.json', mqtt),
+            ('nplus1_opcua_client.py', 'opcua.json', []),
+            ('nplus1_mqtt_broker.py', 'mqtt_tls.json', [*mqtt, '--tls-only']),
+            ('nplus1_opcua_client.py', 'opcua_x509.json', ['--x509-only']),
+            ('nplus1_opcua_client.py', 'opcua_station.json', ['--station-only'])):
             report = evidence / output
+            log = (evidence / (script + '.log') if output in ('mqtt.json', 'opcua.json')
+                   else report.with_suffix('.log'))
             run([python, HERE / script, '--host', args.host.resolve(), '--fixture', args.fixture.resolve(),
-                 '--output', report, *extra], evidence / (script + '.log'), timeout=100, env=env)
+                 '--output', report, *extra], log, timeout=100, env=env)
             data = json.loads(report.read_text())
             if data['result'] != 'PASS' or data['host_exit'] != 0:
                 raise RuntimeError(f'Failed counterpart: {output}')
@@ -132,7 +138,11 @@ def main():
         print(json.dumps(result), flush=True)
         if result['result'] != 'PASS':
             for path in sorted(evidence.glob('*.log')):
-                print(f'--- {path.name} (last 12000 characters) ---\n' + path.read_text(errors='replace')[-12000:])
+                # Rust emits UTF-8. A Windows console code page may otherwise
+                # mask the original failure when printing a localized log.
+                tail = path.read_text(encoding='utf-8', errors='replace')[-12000:]
+                escaped = tail.encode('ascii', errors='backslashreplace').decode('ascii')
+                print(f'--- {path.name} (last 12000 characters) ---\n' + escaped)
 
 
 if __name__ == '__main__':

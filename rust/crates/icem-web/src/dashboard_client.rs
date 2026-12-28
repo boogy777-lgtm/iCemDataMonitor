@@ -58,7 +58,22 @@ pub async fn read(
     endpoint: SocketAddr,
     selected: &crate::shell::Selection,
 ) -> Result<Read, String> {
-    let registers = Registers::decode(&get(endpoint, "/api/regs").await?)?;
+    read_with(selected, async |path| get(endpoint, path).await).await
+}
+
+#[cfg(windows)]
+pub async fn read_pipe(pipe: &str, selected: &crate::shell::Selection) -> Result<Read, String> {
+    read_with(selected, async |path| {
+        crate::desktop_endpoint::pipe_get(pipe, path, MAX_RESPONSE).await
+    })
+    .await
+}
+
+async fn read_with(
+    selected: &crate::shell::Selection,
+    fetch: impl AsyncFn(&str) -> Result<Bytes, String>,
+) -> Result<Read, String> {
+    let registers = Registers::decode(&fetch("/api/regs").await?)?;
     if selected.addresses().is_empty() {
         return Ok(Read {
             registers,
@@ -71,7 +86,7 @@ pub async fn read(
         .map(|a| format!("addr={a}"))
         .collect::<Vec<_>>()
         .join("&");
-    let history = match get(endpoint, &format!("/api/regs/history?{query}")).await {
+    let history = match fetch(&format!("/api/regs/history?{query}")).await {
         Ok(bytes) => History::decode(&bytes, selected),
         Err(error) => Err(error),
     };

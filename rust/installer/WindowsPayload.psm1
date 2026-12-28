@@ -1,7 +1,8 @@
 #requires -Version 7.4
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-Import-Module (Join-Path $PSScriptRoot 'LegacyAddin.psm1')
+$RepositoryRoot = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+Import-Module (Join-Path $RepositoryRoot 'shared/icem-addin/tools/LegacyAddin.psm1')
 
 function Join-PayloadPath([string] $Root, [string] $Relative) {
     $Parts = $Relative -split '[\\/]'
@@ -32,11 +33,26 @@ function Read-WindowsPayloadPlan([string] $RepositoryRoot) {
     }
     return $Plan
 }
-function Test-WindowsPayload([string] $Directory) {
+function Get-ExternalAddinPin([string] $Root) {
+    $Pin = Get-Content -Raw -LiteralPath (Join-Path $Root 'rust/installer/external-addin.json') | ConvertFrom-Json
+    if (($Pin.PSObject.Properties.Name | Sort-Object) -join ',' -cne 'dll_bytes,dll_sha256,manifest_sha256,source_commit' -or
+        $Pin.source_commit -cnotmatch '\A[0-9a-f]{40}\z' -or
+        $Pin.dll_sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $Pin.manifest_sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or
+        $Pin.dll_bytes -notmatch '\A[1-9][0-9]{0,8}\z') { throw 'Invalid external AddIn pin' }
+    return $Pin
+}
+function Test-WindowsPayload([string] $Directory, [switch] $ExternalAddin, [string] $RepositoryRoot = $script:RepositoryRoot) {
     $ManifestName = 'release-manifest.json'
     $Manifest = Get-Content -Raw -LiteralPath (Join-Path $Directory $ManifestName) | ConvertFrom-Json
-    if ($Manifest.schema_version -ne 2 -or $Manifest.target -ne 'x86_64-pc-windows-msvc' -or $Manifest.readiness -ne 'development' -or $Manifest.addin_directory -cne 'addin') {
+    $Schema = if ($ExternalAddin) { 3 } else { 2 }
+    if ($Manifest.schema_version -ne $Schema -or $Manifest.target -ne 'x86_64-pc-windows-msvc' -or $Manifest.readiness -ne 'development' -or $Manifest.addin_directory -cne 'addin') {
         throw 'Invalid release manifest'
+    }
+    # Schema 2 archives created before profiles have no such field; keep them
+    # readable without guessing which provider they actually used.
+    $Identity = $Manifest.PSObject.Properties['ordinal_identity_provider']
+    if ($null -ne $Identity -and ($Identity.Value -isnot [string] -or $Identity.Value -cnotin @('icu-19045', 'icu-26100'))) {
+        throw 'Invalid ordinal identity provider in release manifest'
     }
     $Expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($Entry in $Manifest.files) {
@@ -62,7 +78,17 @@ function Test-WindowsPayload([string] $Directory) {
             if (-not $Expected.Contains("$($Binary.templates_directory)/variable_registry.json")) { throw "Missing role registry: $($Binary.role)" }
         }
     }
-    $null = Test-LegacyAddinBundle (Join-Path $Directory $Manifest.addin_directory)
+    if ($ExternalAddin) {
+        $Pin = Get-ExternalAddinPin $RepositoryRoot
+        if (($Manifest.external_addin | ConvertTo-Json -Compress) -cne ($Pin | ConvertTo-Json -Compress)) {
+            throw 'External AddIn contract differs from the checked-in pin'
+        }
+        if (@($Expected | Where-Object { $_ -match '(^|[\\/])addin[\\/]|\.dll$|addin-manifest\.json$' }).Count) {
+            throw 'External archive must not embed AddIn files or SDK libraries'
+        }
+    } else {
+        $null = Test-LegacyAddinBundle (Join-Path $Directory $Manifest.addin_directory)
+    }
     return $Manifest
 }
 function New-WindowsArchive {
@@ -70,15 +96,21 @@ function New-WindowsArchive {
     param(
         [Parameter(Mandatory)] [string] $RepositoryRoot,
         [Parameter(Mandatory)] [string] $BinaryDirectory,
-        [Parameter(Mandatory)] [string] $AddinDirectory,
+        [Parameter(Mandatory, ParameterSetName = 'Embedded')] [string] $AddinDirectory,
+        [Parameter(Mandatory, ParameterSetName = 'External')] [switch] $ExternalAddin,
         [Parameter(Mandatory)] [string] $OutputDirectory,
         [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$')] [string] $Version,
         [Parameter(Mandatory)] [ValidatePattern('^[0-9a-f]{40}$')] [string] $Commit,
-        [Parameter(Mandatory)] [string] $Compiler
+        [Parameter(Mandatory)] [string] $Compiler,
+        [Parameter(Mandatory)] [ValidateSet('icu-19045', 'icu-26100', IgnoreCase = $false)] [string] $OrdinalProvider
     )
     $RepositoryRoot = (Resolve-Path -LiteralPath $RepositoryRoot).Path
     $Plan = Read-WindowsPayloadPlan $RepositoryRoot
-    $null = Test-LegacyAddinBundle $AddinDirectory $RepositoryRoot
+    if ($ExternalAddin) {
+        $Pin = Get-ExternalAddinPin $RepositoryRoot
+    } else {
+        $null = Test-LegacyAddinBundle $AddinDirectory $RepositoryRoot
+    }
     $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory, $RepositoryRoot)
     [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
     $Name = "iCemDataMonitor-rust-dev-$Version-windows-x64.zip"
@@ -90,8 +122,10 @@ function New-WindowsArchive {
     [IO.Directory]::CreateDirectory($Stage) | Out-Null
     try {
         $Entries = @($Plan.files)
-        foreach ($AddinFileName in @('Burservis.iCem.DataMonitor.dll', 'addin-manifest.json')) {
-            $Entries += [pscustomobject]@{ source = (Join-Path $AddinDirectory $AddinFileName); destination = "$($Plan.addin_directory)/$AddinFileName"; binary = $true }
+        if (-not $ExternalAddin) {
+            foreach ($AddinFileName in @('Burservis.iCem.DataMonitor.dll', 'addin-manifest.json')) {
+                $Entries += [pscustomobject]@{ source = (Join-Path $AddinDirectory $AddinFileName); destination = "$($Plan.addin_directory)/$AddinFileName"; binary = $true }
+            }
         }
         foreach ($Directory in $Plan.directories) {
             $Source = Join-PayloadPath $RepositoryRoot $Directory.source
@@ -120,18 +154,23 @@ function New-WindowsArchive {
         })
         $Manifest = [ordered]@{
             schema_version = 2; artifact_version = $Version; source_commit = $Commit; compiler = $Compiler
+            ordinal_identity_provider = $OrdinalProvider
             addin_directory = $Plan.addin_directory
             target = $Plan.target; profile = 'release'; crt = 'static'; readiness = 'development'
             binaries = $Plan.binaries; files = $Files
-            note = 'File hashes exclude this manifest. Hardware/UI/MSI parity and Authenticode signing are separate acceptance gates.'
+            note = 'File hashes exclude this manifest. Hardware/UI/installer parity and Authenticode signing are separate acceptance gates.'
+        }
+        if ($ExternalAddin) {
+            $Manifest.schema_version = 3
+            $Manifest.external_addin = $Pin
         }
         [IO.File]::WriteAllText((Join-Path $Stage 'release-manifest.json'), ($Manifest | ConvertTo-Json -Depth 8))
-        $null = Test-WindowsPayload $Stage
+        if ((Test-WindowsPayload $Stage -ExternalAddin:$ExternalAddin -RepositoryRoot $RepositoryRoot).ordinal_identity_provider -cne $OrdinalProvider) { throw 'Staged ordinal identity provider mismatch' }
         $Zip = Join-Path $Work $Name
         [IO.Compression.ZipFile]::CreateFromDirectory($Stage, $Zip)
         $Extracted = Join-Path $Work 'verify'
         [IO.Compression.ZipFile]::ExtractToDirectory($Zip, $Extracted)
-        $null = Test-WindowsPayload $Extracted
+        if ((Test-WindowsPayload $Extracted -ExternalAddin:$ExternalAddin -RepositoryRoot $RepositoryRoot).ordinal_identity_provider -cne $OrdinalProvider) { throw 'Extracted ordinal identity provider mismatch' }
         $Hash = (Get-FileHash -LiteralPath $Zip -Algorithm SHA256).Hash.ToLowerInvariant()
         [IO.File]::WriteAllText((Join-Path $Work 'checksum'), "$Hash  $Name`n")
         [IO.File]::Move($Zip, $Archive) # no overwrite; publish only after roundtrip validation

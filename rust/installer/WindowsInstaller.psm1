@@ -4,7 +4,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'WindowsPayload.psm1')
 
 function Assert-WindowsMsiVersion([string] $Version) {
-    if ($Version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$') { throw 'MSI version must be canonical x.y.z without a suffix.' }
+    if ($Version -notmatch '\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') { throw 'MSI version must be canonical x.y.z without a suffix.' }
     $Parts = $Version.Split('.')
     if ([long]$Parts[0] -gt 255 -or [long]$Parts[1] -gt 255 -or [long]$Parts[2] -gt 65535) { throw 'MSI version exceeds 255.255.65535.' }
 }
@@ -14,18 +14,30 @@ function Get-NextWindowsMsiVersion([string] $Version) {
     if ($Parsed.Build -eq 65535) { throw 'Patch version exhausted; choose an explicit higher minor/major version.' }
     return "$($Parsed.Major).$($Parsed.Minor).$($Parsed.Build + 1)"
 }
-function Select-WindowsReleaseVersion([string] $Requested = 'next', [string[]] $Tags = @()) {
-    $Versions = @($Tags | Where-Object { $_ -like 'refs/tags/rust-v*' -or $_ -like 'rust-v*' } | ForEach-Object {
-        $Value = $_ -replace '^(refs/tags/)?rust-v', ''
-        Assert-WindowsMsiVersion $Value
-        [version]$Value
-    } | Sort-Object -Unique)
-    $Last = if ($Versions.Count) { $Versions[-1].ToString() } else { $null }
-    if ($Requested -eq 'next') {
-        return $(if ($Last) { Get-NextWindowsMsiVersion $Last } else { '0.1.0' })
+function ConvertTo-RustReleaseVersion([string] $Version) {
+    if ($Version -cnotmatch '\A(?<core>[^-]+)(?:-beta\.(?<beta>[1-9][0-9]*))?\z') {
+        throw 'Rust release version must be x.y.z or x.y.z-beta.N with N starting at 1.'
     }
-    Assert-WindowsMsiVersion $Requested
-    if ($Last -and [version]$Requested -le [version]$Last) { throw "Version must exceed the last Rust tag $Last; existing releases are never overwritten." }
+    Assert-WindowsMsiVersion $Matches.core
+    # PowerShell SemVer compares numeric prerelease identifiers as Int32.
+    # Reject overflow so that the comparison never falls back to lexical order.
+    if ($Matches.ContainsKey('beta')) { $null = [int]$Matches.beta }
+    return [semver]$Version
+}
+function Select-WindowsReleaseVersion([string] $Requested = 'next', [string[]] $Tags = @()) {
+    $Last = $null
+    foreach ($Tag in $Tags) {
+        if ($Tag -notmatch '\A(?:refs/tags/)?rust-v') { continue }
+        $Current = ConvertTo-RustReleaseVersion ($Tag -creplace '\A(?:refs/tags/)?rust-v', '')
+        if ($null -eq $Last -or $Current -gt $Last) { $Last = $Current }
+    }
+    if ($Requested -ceq 'next') {
+        if ($null -eq $Last) { return '0.1.0' }
+        if ($Last.PreReleaseLabel) { return $Last.ToString().Split('-')[0] }
+        return Get-NextWindowsMsiVersion $Last.ToString()
+    }
+    $Candidate = ConvertTo-RustReleaseVersion $Requested
+    if ($null -ne $Last -and $Candidate -le $Last) { throw "Version must exceed the last Rust tag $Last; existing releases are never overwritten." }
     return $Requested
 }
 function Read-WindowsInstallerPolicy {
@@ -74,7 +86,7 @@ function Write-WindowsInstallerPayload([string] $PayloadDirectory, [string] $Rep
         Copy-Item -LiteralPath (Join-Path $PayloadDirectory $Relative) -Destination $Target
     }
     $Wxs = Join-Path $WorkDirectory 'payload.wxs'
-    & (Join-Path $RepositoryRoot 'installer/gen-payload.ps1') -StageRoot $Stage -OutputPath $Wxs -RootFolders @('runtime') -EmulatorFolder '' | Out-Host
+    & (Join-Path $RepositoryRoot 'dotnet/installer/gen-payload.ps1') -StageRoot $Stage -OutputPath $Wxs -RootFolders @('runtime') -EmulatorFolder '' | Out-Host
     $Xml = [xml](Get-Content -Raw -LiteralPath $Wxs)
     $Ns = [Xml.XmlNamespaceManager]::new($Xml.NameTable); $Ns.AddNamespace('w', 'http://wixtoolset.org/schemas/v4/wxs')
     $Files = @($Xml.SelectNodes('//w:File', $Ns))
@@ -93,7 +105,7 @@ function Write-WindowsInstallerPayload([string] $PayloadDirectory, [string] $Rep
     return $Wxs
 }
 function New-WindowsInstallerAssets([string] $RepositoryRoot, [string] $WorkDirectory) {
-    $Legacy = Join-Path $RepositoryRoot 'installer'
+    $Legacy = Join-Path $RepositoryRoot 'dotnet/installer'
     $Adapter = Join-Path $WorkDirectory 'branding'
     $Assets = Join-Path $Adapter 'assets'
     [IO.Directory]::CreateDirectory($Assets) | Out-Null

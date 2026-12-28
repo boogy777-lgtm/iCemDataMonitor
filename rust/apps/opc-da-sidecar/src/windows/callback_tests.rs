@@ -7,7 +7,7 @@ fn model() -> std::result::Result<Model, Box<dyn std::error::Error>> {
     let snapshot = Arc::new(icem_bus::Snapshot::decode(include_bytes!(
         "../../../../tests/fixtures/bus-v5-minimal.bin"
     ))?);
-    Ok(Arc::new(Mutex::new(Some(Received::new(
+    Ok(Arc::new(Mutex::new(Some(Mirror::new(
         Frame {
             sequence: 1,
             generation: 1,
@@ -114,13 +114,30 @@ fn two_sinks_native_bits_clocks_state_activity_and_async()
     assert_eq!(id, 0);
     assert!(errors[0].is_err());
     assert!(ra.recv_timeout(Duration::from_millis(30)).is_err());
+    let written = group.write(&[opc_da_bindings::client::WriteValue {
+        server_handle: handles[2],
+        value: Value::F32(12.5),
+    }])?;
+    assert!(written[0].is_ok());
+    group.refresh(DataSource::Device, 99)?;
+    for r in [&ra, &rb] {
+        let event = r.recv_timeout(Duration::from_secs(1))?;
+        assert_eq!(event.transaction, 99);
+        assert!(matches!(event.items[2].value, Value::F32(12.5)));
+        assert_eq!(event.items[2].quality, 0xd8);
+    }
     let mut retained = lock(&source)?
         .as_ref()
         .ok_or("missing source")?
+        .source
         .frame()
         .clone();
     retained.capture_age = Some(Duration::from_secs(10));
-    *lock(&source)? = Some(Received::new(retained, Instant::now()));
+    retained.sequence += 1;
+    lock(&source)?
+        .as_mut()
+        .ok_or("missing source")?
+        .publish(retained, Instant::now());
     group.refresh(DataSource::Device, 100)?;
     for r in [&ra, &rb] {
         let e = r.recv_timeout(Duration::from_secs(1))?;
@@ -129,6 +146,8 @@ fn two_sinks_native_bits_clocks_state_activity_and_async()
             (DataEventKind::DataChange, 100, 3)
         );
         assert_eq!(e.items[1].quality, 0x44);
+        assert!(matches!(e.items[2].value, Value::F32(12.5)));
+        assert_eq!(e.items[2].quality, 0x44);
         assert_eq!(e.items[1].timestamp.ticks(), expected);
     }
     let cookie = a.cookie().ok_or("missing cookie")?;

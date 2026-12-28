@@ -39,7 +39,8 @@ def main():
                        'Get-CimInstance Win32_Processor | Select-Object -ExpandProperty Name'),
         'cpu_count': os.cpu_count(), 'compiler': command('rustc', '--version', '--verbose'),
         'profile': 'workspace Release: opt-level=s, thin LTO, codegen-units=1; no target-cpu override',
-        'allocation_calls': 'SEPARATE_PROFILE: heap/heap-summary.json and raw PID xperf totals; no allocator hook',
+        'allocation_calls': 'SEPARATE_PROFILE: heap/heap-summary.json and raw PID xperf totals; '
+                            'heap-retry/heap-summary.json only after recorded trace loss; no allocator hook',
         'limitations': ['CI VM; no CPU isolation or production hardware',
                         'MMF: static 650-register file-backed mapping, uncontended unique named mutex',
                         'Lock hold upper bound includes release and Instant overhead; no contention distribution',

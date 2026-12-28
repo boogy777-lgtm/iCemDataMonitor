@@ -140,11 +140,6 @@ fn actual_cross_process_class_factory_group_read_and_callbacks()
             assert_eq!(samples[3].quality, 0x1c);
             assert_eq!(samples[4].timestamp.ticks(), 0);
             assert_eq!(samples[4].quality, 0x40);
-            let write = group.write(&[opc_da_bindings::client::WriteValue {
-                server_handle: handles[0],
-                value: Value::U16(999),
-            }])?;
-            assert!(write[0].is_err());
             let (send, receive) = std::sync::mpsc::sync_channel(8);
             let mut subscription = group.subscribe(Arc::new(move |event| {
                 let _ = send.try_send(event);
@@ -164,6 +159,12 @@ fn actual_cross_process_class_factory_group_read_and_callbacks()
             );
             subscription.close()?;
             drop(subscription);
+            assert!(items.iter().all(|i| i.access_rights == 3));
+            let write = group.write(&[opc_da_bindings::client::WriteValue {
+                server_handle: handles[4],
+                value: Value::U16(999),
+            }])?;
+            assert!(write[0].is_ok());
             group.close(false)?;
             drop(client);
             drop(apartment);

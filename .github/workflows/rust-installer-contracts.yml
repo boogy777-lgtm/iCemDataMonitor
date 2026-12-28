@@ -1,6 +1,10 @@
 name: rust-installer-contracts
 on:
   workflow_call:
+    inputs:
+      check_msi_compatibility:
+        type: boolean
+        default: true
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,14 +21,26 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: 10.0.x
+      - name: Validate beta ordering and offline completion
+        run: |
+          ./tools/Test-BetaVersion.ps1
+          ./tools/Test-BetaCompletion.ps1
+      - name: Native Inno Setup install, repair, upgrade, downgrade rejection and uninstall
+        run: ./tools/Test-WindowsInno.ps1
       - name: Full payload, AddIn provenance and native MSI ownership contracts
         run: ./tools/Test-WindowsPackaging.ps1
-      - name: Build and install fixture MSI using native WiX ownership and original branding
+      - name: Historical MSI launcher compatibility
+        if: inputs.check_msi_compatibility != false || github.workflow == 'rust-installer-contracts'
+        run: ../shared/installer/tools/Test-WindowsSetupBuild.ps1
+      - name: Historical MSI ownership and branding
+        if: inputs.check_msi_compatibility != false || github.workflow == 'rust-installer-contracts'
         run: ./tools/Test-WindowsInstaller.ps1
       - name: Upload installer contract logs (no fixture MSI publication)
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: installer-contract-evidence
-          path: rust/artifacts/msi/*.log
+          path: |
+            rust/artifacts/inno/*.log
+            rust/artifacts/msi/*.log
           if-no-files-found: ignore

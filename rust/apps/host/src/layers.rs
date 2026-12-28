@@ -67,10 +67,16 @@ fn apply<D: CaptureDevice>(
     {
         let plan = web.layers()?;
         let mut updated = settings.clone();
-        updated.modbus_on = i32::from(plan.modbus_bound);
-        updated.web_on = i32::from(plan.web);
-        if let Some(sniffer) = plan.sniffer {
-            updated.lansniffer_on = i32::from(sniffer.enabled);
+        // A temporary CLI listener or a previous failed save is not an
+        // operator request to enable another service at the next boot.
+        match layer {
+            LayerKind::Modbus => updated.modbus_on = i32::from(plan.modbus_bound),
+            LayerKind::Web => updated.web_on = i32::from(plan.web),
+            LayerKind::LanSniffer => {
+                updated.lansniffer_on =
+                    i32::from(plan.sniffer.ok_or("sniffer state unavailable")?.enabled);
+            }
+            LayerKind::OpcDa => return Ok(()),
         }
         std::fs::write(path, updated.render())?;
         *settings = updated;
@@ -89,7 +95,14 @@ pub fn publish_sniffer<D: CaptureDevice>(
             enabled: status.enabled,
             state: status.state.name().into(),
             adapter: status.adapter,
-            last_error: status.last_error,
+            last_error: if status.state == State::Fault {
+                format!(
+                    "LAN sniffer: {}. Для отмены повторных попыток нажмите переключатель.",
+                    status.last_error
+                )
+            } else {
+                status.last_error
+            },
             total_frames: status.total_frames,
             ace_frames: status.ace_frames,
             distinct_macs: status.distinct_macs,
@@ -119,7 +132,7 @@ mod tests {
         sniffer: Option<Capture<icem_platform_windows::sniffer::SystemCapture>>,
     }
     impl Fixture {
-        fn new(save: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        fn new(save: bool, opc_on: bool) -> Result<Self, Box<dyn std::error::Error>> {
             static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
             let root = std::env::temp_dir().join(format!(
                 "icem-layer-owner-{}-{}",
@@ -129,7 +142,9 @@ mod tests {
             std::fs::create_dir(&root)?;
             let settings = IniOptions {
                 modbus_on: 0,
-                opcda_on: 1,
+                web_on: 1,
+                lansniffer_on: 1,
+                opcda_on: i32::from(opc_on),
                 ui_set_as_default: i32::from(save),
                 ..IniOptions::default()
             };
@@ -138,7 +153,7 @@ mod tests {
             let (web, _) = WebState::new(
                 HostLayers {
                     web: true,
-                    opc_da: true,
+                    opc_da: opc_on,
                     set_as_default: save,
                     ..HostLayers::default()
                 },
@@ -180,16 +195,18 @@ mod tests {
     }
     #[test]
     fn web_session_plan_persistence_gate_and_opc_noop() -> TestResult {
-        for save in [false, true] {
-            let mut f = Fixture::new(save)?;
+        for (save, opc_on) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut f = Fixture::new(save, opc_on)?;
             let original = std::fs::read(f.root.join("config.ini"))?;
             f.toggle(LayerKind::Web)?;
             assert!(!f.web.layers()?.web);
             assert!(f.web.layers()?.last_error.is_empty());
             assert_eq!(f.saved()?.web_on, i32::from(!save));
+            let after_web = std::fs::read(f.root.join("config.ini"))?;
             f.toggle(LayerKind::OpcDa)?;
-            assert!(f.web.layers()?.opc_da);
-            assert_eq!(f.saved()?.opcda_on, 1);
+            assert_eq!(f.web.layers()?.opc_da, opc_on);
+            assert_eq!(f.saved()?.opcda_on, i32::from(opc_on));
+            assert_eq!(std::fs::read(f.root.join("config.ini"))?, after_web);
             assert_eq!(f.saved()?.lansniffer_on, 1);
             if !save {
                 assert_eq!(std::fs::read(f.root.join("config.ini"))?, original);
@@ -202,7 +219,7 @@ mod tests {
     }
     #[test]
     fn failed_save_keeps_session_plan_and_last_saved_projection() -> TestResult {
-        let mut f = Fixture::new(true)?;
+        let mut f = Fixture::new(true, true)?;
         // A directory at the target path fails on both elevated Windows and root Linux.
         let path = f.root.join("config.ini");
         std::fs::remove_file(&path)?;
@@ -219,7 +236,7 @@ mod tests {
         let address = f.server.as_ref().ok_or("no listener")?.local_addr();
         assert!(TcpStream::connect(address).is_ok());
         assert!(f.web.layers()?.modbus_bound);
-        assert_eq!(f.saved()?.web_on, 0); // aggregate plan, not just the latest arm
+        assert_eq!(f.saved()?.web_on, 1); // unrelated toggle never retries a failed save
         assert_eq!(f.saved()?.modbus_on, 1);
         f.toggle(LayerKind::Modbus)?;
         assert!(!f.web.layers()?.modbus_bound);
@@ -228,8 +245,22 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn temporary_web_bind_is_not_saved_by_the_modbus_switch() -> TestResult {
+        let mut f = Fixture::new(true, false)?;
+        let (path, settings) = f.station.as_mut().ok_or("missing station")?;
+        settings.web_on = 0;
+        std::fs::write(path, settings.render())?;
+        assert!(f.web.layers()?.web); // diagnostic override
+        f.toggle(LayerKind::Modbus)?;
+        assert_eq!(f.saved()?.web_on, 0);
+        assert_eq!(f.saved()?.modbus_on, 1);
+        f.toggle(LayerKind::Modbus)?;
+        assert_eq!(f.saved()?.web_on, 0);
+        Ok(())
+    }
+    #[test]
     fn failed_bind_reports_actual_state_without_persistence() -> TestResult {
-        let mut f = Fixture::new(true)?;
+        let mut f = Fixture::new(true, true)?;
         let occupied = TcpListener::bind("127.0.0.1:0")?;
         f.bind = occupied.local_addr()?;
         f.toggle(LayerKind::Modbus)?;
@@ -262,7 +293,7 @@ mod tests {
     #[test]
     fn sniffer_capture_layer_persistence_and_actual_failure_projection() -> TestResult {
         for save in [false, true] {
-            let mut f = Fixture::new(save)?;
+            let mut f = Fixture::new(save, true)?;
             let mut capture = Some(Capture::new(
                 Frames {
                     fail: false,
@@ -291,7 +322,7 @@ mod tests {
                 )?;
                 let s = f.web.layers()?.sniffer.ok_or("missing projection")?;
                 assert_eq!(s.running, enabled);
-                assert!(s.available);
+                assert_eq!(s.available, enabled);
                 assert_eq!(f.saved()?.lansniffer_on, i32::from(!save || enabled));
             }
             // Persistence failure preserves runtime state and the last-saved view.
@@ -324,7 +355,7 @@ mod tests {
             assert!(!f.root.join("Data.dat").exists());
             assert!(path.is_dir());
         }
-        let mut f = Fixture::new(false)?;
+        let mut f = Fixture::new(true, true)?;
         let mut capture = Some(Capture::new(
             Frames {
                 fail: true,
@@ -340,7 +371,7 @@ mod tests {
         publish_sniffer(&capture, &f.web)?;
         let s = f.web.layers()?.sniffer.ok_or("sniffer")?;
         assert!(!s.running && !s.available);
-        assert_eq!(s.last_error, "device unplugged");
+        assert!(s.last_error.contains("device unplugged"));
         toggle(
             LayerKind::LanSniffer,
             &mut f.server,
@@ -350,8 +381,10 @@ mod tests {
             &mut f.station,
             &mut capture,
         )?;
-        assert!(!f.web.layers()?.sniffer.ok_or("sniffer")?.running);
-        assert_eq!(f.saved()?.lansniffer_on, 1);
+        let stopped = f.web.layers()?.sniffer.ok_or("sniffer")?;
+        assert!(!stopped.running && !stopped.enabled);
+        assert!(stopped.last_error.is_empty());
+        assert_eq!(f.saved()?.lansniffer_on, 0);
         Ok(())
     }
 }

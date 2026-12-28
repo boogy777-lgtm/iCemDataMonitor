@@ -1,14 +1,13 @@
-//! Independent read-only OPC UA SDK owner. No MMF/source capability.
+//! OPC UA SDK owner. Station writes affect the UA image only. No MMF capability.
 mod config;
+#[cfg(test)]
+mod identity_test;
+mod manager;
 mod model;
+mod operator;
 use crate::consumers::{Lifecycle, Status};
 pub use config::Config;
 use icem_core::publication::SnapshotReader;
-use opcua::server::{
-    ServerBuilder,
-    diagnostics::NamespaceMetadata,
-    node_manager::memory::{SimpleNodeManager, simple_node_manager},
-};
 use std::{
     sync::{
         Arc,
@@ -28,8 +27,12 @@ pub struct Server {
 }
 pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
     // Binding is real and synchronous: occupied port fails before registration.
-    let listener =
-        std::net::TcpListener::bind(config.bind).map_err(|e| format!("OPC UA bind: {e}"))?;
+    let listener = if config.is_station() && config.bind.ip().is_unspecified() {
+        crate::station_network::opcua(config.bind.port())
+    } else {
+        std::net::TcpListener::bind(config.bind)
+    }
+    .map_err(|e| format!("OPC UA bind: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let cancel = Arc::new(AtomicBool::new(false));
     let alive = Arc::new(AtomicBool::new(true));
@@ -41,11 +44,7 @@ pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
         let result = (|| {
             let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().map_err(|e| e.to_string())?;
             runtime.block_on(async move {
-                let mut builder = ServerBuilder::new_anonymous("iCem read-only Bus")
-                    .application_uri("urn:icem:host:opcua")
-                    .host(if config.bind.is_ipv6() { format!("[{}]", config.bind.ip()) } else { config.bind.ip().to_string() }).port(config.bind.port())
-                    .create_sample_keypair(false)
-                    .with_node_manager(simple_node_manager(NamespaceMetadata { namespace_uri: NAMESPACE.into(), ..Default::default() }, "icem-bus"));
+                let mut builder = config.builder()?.with_node_manager(manager::builder());
                 let limits = builder.limits_mut();
                 limits.max_sessions = 4;
                 limits.max_message_size = 1_048_576;
@@ -59,6 +58,7 @@ pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
                 limits.max_history_continuation_points = 1;
                 limits.max_query_continuation_points = 1;
                 limits.operational.max_nodes_per_read = 1024;
+                limits.operational.max_nodes_per_write = 1024;
                 limits.operational.max_nodes_per_browse = 64;
                 limits.operational.max_references_per_browse_node = 1024;
                 limits.operational.max_monitored_items_per_call = 1024;
@@ -76,9 +76,10 @@ pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
                 subs.max_lifetime_count = 300;
                 builder.config_mut().tcp_config.hello_timeout = 2;
                 let (server, handle) = builder.build()?;
-                let manager = handle.node_managers().get_of_type::<SimpleNodeManager>().ok_or("OPC UA manager missing")?;
+                config.verify_identity(handle.info())?;
+                let manager = handle.node_managers().get_of_type::<manager::Manager>().ok_or("OPC UA manager missing")?;
                 let ns = handle.get_namespace_index(NAMESPACE).ok_or("OPC UA namespace missing")?;
-                let mut model = model::Model::new(manager, ns)?;
+                let mut model = model::Model::new(manager, ns, config.is_station())?;
                 model.update(reader.latest().map_err(|e| format!("OPC UA reader: {e:?}"))?, handle.subscriptions(), Instant::now())?;
                 let listener = tokio::net::TcpListener::from_std(listener).map_err(|e| e.to_string())?;
                 // SDK0.19 replaces start_time only after node-manager initialization.
@@ -119,15 +120,16 @@ pub fn start(config: Config, reader: SnapshotReader) -> Result<Server, String> {
         worker: Some(worker),
         waited: false,
     };
-    if ready.recv_timeout(Duration::from_secs(10)).is_err() {
-        let error = owner
-            .done
-            .try_recv()
-            .ok()
-            .and_then(Result::err)
-            .unwrap_or_else(|| "OPC UA startup deadline".into());
-        let _ = owner.stop(Instant::now() + Duration::from_secs(1));
-        return Err(error);
+    if let Err(failure) = ready.recv_timeout(Duration::from_secs(10)) {
+        // On failed startup the ready sender drops before the worker hands
+        // its error to done. Wait once, bounded, and join via the normal stop.
+        let stop = owner.stop(Instant::now() + Duration::from_secs(1));
+        return Err(match failure {
+            mpsc::RecvTimeoutError::Disconnected => stop
+                .err()
+                .unwrap_or_else(|| "OPC UA stopped before ready".into()),
+            mpsc::RecvTimeoutError::Timeout => "OPC UA startup deadline".into(),
+        });
     }
     Ok(owner)
 }

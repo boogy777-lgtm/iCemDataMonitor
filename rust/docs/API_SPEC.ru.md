@@ -65,7 +65,11 @@ producer; Rust-reader не переписывает DLL-owned bus в новый 
 
 ## 2. Modbus TCP
 
-Listener default :502, mirror tick default 500 ms, config range 200..500 ms.
+При `modbus_on=1` станция принимает подключения на всех IPv4-интерфейсах
+(`0.0.0.0`, как `IPAddress.Any` в исходном приложении). Порт задаёт `modbus_port`,
+по умолчанию 502. Host не проверяет IP клиента. Локальным и внешним клиентам
+доступны одинаковые операции.
+Период обновления зеркала по умолчанию 500 мс, диапазон 200–500 мс.
 Адреса 0-based. MBAP multibyte поля BE; Transaction ID, Unit ID и protocol ID в
 baseline echo. `Register file` отдельно от MMF и изначально имеет config.total;
 после snapshot размер определяется N в bus header. Одновременные .NET/Rust listeners
@@ -94,10 +98,10 @@ Byte framing, fragmented TCP и malformed data имеют bounded implementation
 
 ## 3. gRPC и gRPC-Web
 
-Канон: `../iCemDataMonitor.Contracts/Protos/telemetry.proto` — единственный исходник схемы для .NET и Rust; байты проверяются по pinned source manifest.
+Канон: `../../shared/contracts/telemetry.proto` — единственный исходник схемы для .NET и Rust; байты проверяются по pinned source manifest.
 Package `icemdatamonitor.v1`, service `TelemetryService`.
 Local transport: `\\.\pipe\iCemDataMonitor.Host`, HTTP/2 gRPC.
-TCP web port default 8090; gRPC-Web поддерживается на том же порту при web_on=1.
+Для новой станции TCP Web выключен. При web_on=1 HTTP и gRPC-Web используют порт 8090, если его не изменил оператор.
 Protobuf tags, enum numbers, oneof и reserved сохраняются; v1 не заменять REST.
 
 | RPC | Ответ / поведение |
@@ -124,7 +128,7 @@ GetRegisters: header 0..3 как int32 из u16, pair4 как signed Unix int32,
 остальные пары float32; один элемент на base address пары. Не весь N-element словарь.
 Unknown zone/layer → INVALID_ARGUMENT. Bus недоступна → UNAVAILABLE.
 Metrics при невозможности чтения завершается UNAVAILABLE, не молчаливым EOS.
-Web toggle — persist-only план следующего запуска; OPC DA в legacy — внешний no-op (флаг и INI не меняет). Modbus/sniffer в legacy реально start/stop; Rust Host sniffer ещё не подключён. `setAsDefault`
+Web toggle — persist-only план следующего запуска; OPC DA в legacy — внешний no-op (флаг и INI не меняет). Modbus и сниффер Host запускаются и останавливаются из панели. `setAsDefault`
 управляет записью конфигурации, UI обязан показывать реальные probe states.
 В API нет ShutdownHost/ControlEngine, снятые поля не возвращаются.
 Завершение host инициируется Windows events/tray через общий lifecycle.
@@ -151,7 +155,7 @@ value=float, kind=float. Timestamp history, в отличие от gRPC, хра�
 Поля nullable и различия ISO-фоматов сохраняются. Non-finite float serialization
 подлежит golden characterization (D08); не придумывать JSON NaN как новое API.
 
-web_on=0 выключает SPA/history, **не** HTTP ops и local gRPC.
+В штатном режиме web_on=0 закрывает TCP Web целиком. Локальный gRPC и чтение регистров и истории через именованный канал Shell остаются доступны. Явные диагностические параметры --web-bind и --port включают слушатель.
 Config/web toggle применяется после restart. SPA файлы `web/dashboard` и маршрутизация
 сохраняются; API ошибки не должны превращаться в HTML index.html.
 HTTP functions из dormant inventory не публикуются автоматически.
@@ -265,8 +269,10 @@ Local gRPC pipe, boot replay и NavigateUi реализуются E5–E7; ос�
 
 [HOST_E10](HOST_E10.ru.md) уточняет прежнее «sniffer не подключён». SetLayer(3)
 использует существующую Host queue: pause/resume, desired_state игнорируется, без retry.
-LayerState.sniffer — фактический RUNNING; sniffer_available — открытый исправный
-capture backend (также на PAUSED), false при startup/fault/missing owner/stop.
+LayerState.sniffer отражает RUNNING. sniffer_available разрешает переключение
+при рабочем или выключенном устройстве. В PAUSED дескриптор Npcap закрыт.
+При сбое переключатель отменяет повторы. Во время запуска, после остановки
+и при отсутствии обработчика он недоступен.
 Это уточнение availability относительно legacy DI-registration; wire/proto не меняются.
 Ошибка операции попадает в last_error; фоновая capture error видна, если нет ошибки
 последней операции. Отсутствие трафика не означает отказ backend.

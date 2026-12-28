@@ -3,13 +3,22 @@ use super::*;
 fn defaults_and_every_field_round_trip() -> Result<(), ConfigError> {
     let defaults = IniOptions::default();
     assert!(defaults.validate().is_empty());
+    assert_eq!(
+        (
+            defaults.modbus_on,
+            defaults.web_on,
+            defaults.opcda_on,
+            defaults.lansniffer_on
+        ),
+        (0, 0, 0, 0)
+    );
     assert_eq!(IniOptions::parse(&defaults.render())?, defaults);
     assert_eq!(KEYS.len(), 16);
     let custom = IniOptions {
-        modbus_on: 0,
-        web_on: 0,
+        modbus_on: 1,
+        web_on: 1,
         opcda_on: 1,
-        lansniffer_on: 0,
+        lansniffer_on: 1,
         ui_set_as_default: 0,
         web_remote_on: 1,
         modbus_port: 1502,
@@ -40,8 +49,8 @@ fn optional_and_retired_keys_case_comments_and_cr_lines() -> Result<(), ConfigEr
         .collect::<Vec<_>>()
         .join("\r");
     text = text.replace(
-        "modbus_on=1",
-        "MODBUS_ON=+1\r; comment\r# comment\remule_on=nonnumeric\rcom_port=garbage",
+        "modbus_on=0",
+        "MODBUS_ON=+0\r; comment\r# comment\remule_on=nonnumeric\rcom_port=garbage",
     );
     text.push_str(
         "\rcom_base=nonsense\rcom_len=-1\rlan_base=-1\rlan_len=-1\rraw_base=-1\rraw_len=-1\r",
@@ -53,7 +62,7 @@ fn optional_and_retired_keys_case_comments_and_cr_lines() -> Result<(), ConfigEr
 fn collects_parse_errors_without_contract_default_fallback() {
     let text = IniOptions::default()
         .render()
-        .replace("modbus_on=1", "modbus_on=bad\nmodbus_on=bad\nunknown=2")
+        .replace("modbus_on=0", "modbus_on=bad\nmodbus_on=bad\nunknown=2")
         .replace("web_port=8090", "web_port=2147483648")
         .replace("total=10001", "broken");
     let error = IniOptions::parse(&text).err();

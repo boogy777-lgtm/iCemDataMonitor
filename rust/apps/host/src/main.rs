@@ -1,5 +1,5 @@
 #![forbid(unsafe_code)]
-//! Development host: explicit fixture or Windows live MMF. No production UI/lifecycle yet.
+//! Windows station Host and explicit diagnostic sources.
 use icem_bus::Snapshot;
 use icem_config::IniOptions;
 use icem_core::{Freshness, SnapshotOrigin, SnapshotRead, SnapshotSource, SourceError};
@@ -27,12 +27,17 @@ macro_rules! diagnostic {
 mod acquisition;
 #[cfg(windows)]
 mod cli;
+mod config_object;
 mod consumers;
 mod layers;
 mod modbus_consumer;
 mod mqtt_consumer;
 mod opc_da_consumer;
 mod opcua_consumer;
+mod optional_consumers;
+mod protocol_plan;
+mod protocol_requests;
+mod station_network;
 mod web_consumer;
 #[cfg(windows)]
 mod windows;
@@ -55,6 +60,7 @@ struct Options {
     web: Option<SocketAddr>,
     web_on: bool,
     opc_da: bool,
+    protocol_plan: Option<protocol_plan::Plan>,
     set_as_default: bool,
     theme: PathBuf,
     registry: Option<PathBuf>,
@@ -87,6 +93,7 @@ fn options() -> Result<Options, String> {
     let mut mqtt = None;
     let mut opcua = None;
     let mut opc_da_config = None;
+    let mut plan_path = None;
     while let Some(key) = args.next() {
         if key == "--autostart" {
             autostart = true;
@@ -107,7 +114,15 @@ fn options() -> Result<Options, String> {
             }
             "--bus-map" => map = Some(value),
             "--bus-mutex" => mutex = Some(value),
+            "--protocol-plan" => {
+                if plan_path.replace(PathBuf::from(value)).is_some() {
+                    return Err("duplicate --protocol-plan".into());
+                }
+            }
             "--bind" => {
+                if bind.is_some() {
+                    return Err("duplicate --bind".into());
+                }
                 bind = Some(
                     value
                         .parse::<SocketAddr>()
@@ -172,6 +187,10 @@ fn options() -> Result<Options, String> {
     {
         return Err("choose exactly one of --modbus-fixture, --bus-live, --station-config".into());
     }
+    if plan_path.is_some() && !(autostart || config.is_some()) {
+        return Err("--protocol-plan requires a station configuration".into());
+    }
+    let mut protocol_plan = plan_path.map(protocol_plan::Plan::load).transpose()?;
     let settings = if autostart || config.is_some() {
         let paths = match config.take() {
             Some(path) => icem_config::StationPaths::explicit(path),
@@ -187,8 +206,24 @@ fn options() -> Result<Options, String> {
         IniOptions::default()
     };
     let has_config = config.is_some();
+    // Explicit deployments are self-contained. In particular a missing secure
+    // profile in an explicit plan must never open the anonymous station endpoint.
+    let mut opc_da = settings.opcda_on == 1 || (!has_config && opc_da_config.is_some());
+    if let Some(ini) = config.as_deref()
+        && protocol_plan.is_none()
+        && opcua.is_none()
+        && mqtt.is_none()
+        && opc_da_config.is_none()
+    {
+        let plan = protocol_plan::Plan::station(ini, opc_da)?;
+        opc_da = plan.allows(optional_consumers::Protocol::OpcDa);
+        protocol_plan = Some(plan);
+        opcua = Some(opcua_consumer::Config::station(4840));
+        mqtt = Some(mqtt_consumer::Config::station());
+    }
+    let web_on = !has_config || settings.web_on == 1 || web_port.is_some() || web_bind.is_some();
     let web = web_bind.or_else(|| {
-        has_config.then(|| {
+        (has_config && web_on).then(|| {
             SocketAddr::from((
                 if settings.web_remote_on == 1 {
                     [0, 0, 0, 0]
@@ -223,9 +258,9 @@ fn options() -> Result<Options, String> {
     } else {
         1502
     };
-    let bind = bind.unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], port)));
-    if !bind.ip().is_loopback() || duration > 3_600_000 {
-        return Err("development host requires loopback and duration 0..3600000 ms (0 = until lifecycle stop)".into());
+    let bind = station_network::modbus(has_config, port, bind)?;
+    if duration > 3_600_000 {
+        return Err("duration must be 0..3600000 ms (0 = until lifecycle stop)".into());
     }
     Ok(Options {
         input,
@@ -235,10 +270,11 @@ fn options() -> Result<Options, String> {
             u64::try_from(settings.modbus_tick_ms).map_err(|_| "invalid tick")?,
         ),
         total: u16::try_from(settings.total).map_err(|_| "invalid config total")?,
-        modbus_on: settings.modbus_on == 1,
+        modbus_on: !has_config || settings.modbus_on == 1,
         web,
-        web_on: settings.web_on == 1,
-        opc_da: settings.opcda_on == 1,
+        web_on,
+        opc_da,
+        protocol_plan,
         set_as_default: settings.ui_set_as_default == 1,
         theme,
         registry,
@@ -248,7 +284,11 @@ fn options() -> Result<Options, String> {
         sniffer_adapter,
         mqtt,
         opcua,
-        opc_da_config,
+        opc_da_config: match opc_da_config {
+            Some(config) => Some(config),
+            None if has_config => Some(opc_da_consumer::Config::installed()),
+            None => None,
+        },
     })
 }
 struct Fixture(Arc<Snapshot>);
@@ -326,6 +366,7 @@ fn run<D: icem_platform_windows::console::Device>(
     boot: icem_web::BootStages,
     logs: &mut icem_logging::Logs,
     console: &mut icem_platform_windows::console::Controller<D>,
+    #[cfg(windows)] identity: &icem_platform_windows::HostIpcIdentity,
 ) -> Result<bool, Box<dyn std::error::Error>> {
     #[cfg(not(windows))]
     if options.tray_icon.is_some() {
@@ -354,23 +395,21 @@ fn run<D: icem_platform_windows::console::Device>(
     boot.complete("composition", None)?;
     boot.begin("layers", "слои")?;
     let mut consumers = consumers::Registry::new();
-    if let Some(config) = options.opc_da_config {
-        let server = opc_da_consumer::start(config, acquisition.snapshot_reader())?;
-        consumers
-            .register(consumers::ConsumerId("opc-da"), Box::new(server))
-            .map_err(|_| "duplicate or full consumer registration")?;
-    }
-    if let Some(config) = options.opcua {
-        let server = opcua_consumer::start(config, acquisition.snapshot_reader())?;
-        consumers
-            .register(consumers::ConsumerId("opcua"), Box::new(server))
-            .map_err(|_| "duplicate or full consumer registration")?;
-    }
-    if let Some(config) = options.mqtt {
-        let publisher = mqtt_consumer::start(config, acquisition.snapshot_reader())?;
-        consumers
-            .register(consumers::ConsumerId("mqtt"), Box::new(publisher))
-            .map_err(|_| "duplicate or full consumer registration")?;
+    let mut optional = optional_consumers::OptionalConsumers::new(
+        options.mqtt.take(),
+        options.opcua.take(),
+        options.opc_da_config.take(),
+        acquisition.snapshot_reader(),
+    );
+    if let Some(warning) = optional.start_configured(&mut consumers, |protocol| {
+        (protocol != optional_consumers::Protocol::OpcDa || options.opc_da)
+            && options
+                .protocol_plan
+                .as_ref()
+                .is_none_or(|plan| plan.allows(protocol))
+    })? {
+        logs.record(&warning);
+        diagnostic!("{warning}");
     }
     let (server_slot, modbus_handle) = modbus_consumer::start(
         modbus_consumer::Config {
@@ -409,8 +448,7 @@ fn run<D: icem_platform_windows::console::Device>(
             }
         }
     };
-    // Match active legacy composition: sniffer requires the loaded registry,
-    // and StartLayersAsync starts it regardless of lansniffer_on (audit D06).
+    // A configured but disabled owner can be started by Shell without opening Npcap at boot.
     // Fixture-only runs never silently open a physical capture device.
     let capture_started = Instant::now();
     let sniffer_plan = options
@@ -456,11 +494,16 @@ fn run<D: icem_platform_windows::console::Device>(
         options.theme,
         names,
     );
+    if options.rpc_pipe.is_some() {
+        web.enable_desktop_history();
+    }
     web.attach_boot(boot.clone());
     #[cfg(windows)]
     web.attach_navigation(Arc::new(windows::ShellSignals));
     let console_requests = web.enable_console_control();
     let layer_requests = web.enable_layer_control();
+    let protocol_requests = web.enable_protocol_control();
+    let mut control = protocol_requests::Control::default();
     let log_requests = web.enable_log_control();
     layers::publish_sniffer(&sniffer, &web)?;
     web.observe(&first);
@@ -495,7 +538,7 @@ fn run<D: icem_platform_windows::console::Device>(
     let mut lifecycle = options
         .rpc_pipe
         .as_ref()
-        .map(|_| windows::Lifecycle::new(options.tray_icon.clone()))
+        .map(|_| windows::Lifecycle::new(options.tray_icon.clone(), identity))
         .transpose()?;
     #[cfg(not(windows))]
     if options.rpc_pipe.is_some() {
@@ -550,12 +593,17 @@ fn run<D: icem_platform_windows::console::Device>(
         {
             use windows::Action;
             let result: Result<(), Box<dyn std::error::Error>> = match action {
-                Action::Panel => windows::open_panel(
-                    options.rpc_pipe.as_deref().unwrap_or(icem_web::HOST_PIPE),
-                    &web_url,
-                )
-                .map_err(Into::into),
-                Action::Web => windows::open_web(&web_url).map_err(Into::into),
+                Action::Panel => {
+                    windows::open_panel(options.rpc_pipe.as_deref().unwrap_or(icem_web::HOST_PIPE))
+                        .map_err(Into::into)
+                }
+                Action::Web if web_address.is_some() => {
+                    windows::open_web(&web_url).map_err(Into::into)
+                }
+                Action::Web => {
+                    windows::open_panel(options.rpc_pipe.as_deref().unwrap_or(icem_web::HOST_PIPE))
+                        .map_err(Into::into)
+                }
                 Action::Console(visible) => {
                     console.set_visible(visible).map(|_| ()).map_err(Into::into)
                 }
@@ -589,6 +637,19 @@ fn run<D: icem_platform_windows::console::Device>(
             let reply = logs.request(request.command);
             let _ = request.response.send(reply);
         }
+        control.poll(
+            &protocol_requests,
+            &mut optional,
+            &mut consumers,
+            options
+                .protocol_plan
+                .as_mut()
+                .filter(|_| options.set_as_default),
+            |error| {
+                logs.record(error);
+                diagnostic!("{error}");
+            },
+        );
         while let Ok(request) = layer_requests.try_recv() {
             if request.response.is_closed() {
                 continue;
@@ -641,13 +702,58 @@ fn run<D: icem_platform_windows::console::Device>(
     #[cfg(windows)]
     if let Some(lifecycle) = &mut lifecycle {
         lifecycle.remove_tray()?;
-        windows::close_shell()?;
+        lifecycle.close_shell()?;
     }
     #[cfg(windows)]
     if let Some(server) = pipe_server {
         server.stop()?;
     }
     Ok(restart)
+}
+#[cfg(windows)]
+fn early_host_identity(
+    arguments: &[String],
+) -> Result<icem_platform_windows::HostIpcIdentity, String> {
+    let mut args = arguments.iter();
+    let mut pipe = icem_web::HOST_PIPE;
+    while let Some(key) = args.next() {
+        if key == "--autostart" {
+            continue;
+        }
+        let value = args.next().ok_or("each option requires a value")?;
+        if key == "--rpc-pipe" {
+            pipe = value;
+        }
+    }
+    icem_platform_windows::HostIpcIdentity::for_pipe(pipe)
+}
+#[cfg(all(test, windows))]
+mod identity_tests {
+    use super::*;
+
+    #[test]
+    fn early_identity_uses_option_pairs_and_last_pipe_without_config_io() -> Result<(), String> {
+        let args = [
+            "--station-config",
+            "--rpc-pipe",
+            "--rpc-pipe",
+            "first",
+            "--autostart",
+            "--rpc-pipe",
+            "Second",
+        ]
+        .map(str::to_owned);
+        assert_eq!(
+            early_host_identity(&args)?,
+            icem_platform_windows::HostIpcIdentity::for_pipe("second")?
+        );
+        assert_eq!(
+            early_host_identity(&[])?,
+            icem_platform_windows::HostIpcIdentity::for_pipe(icem_web::HOST_PIPE)?
+        );
+        assert!(early_host_identity(&["--rpc-pipe".into()]).is_err());
+        Ok(())
+    }
 }
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -660,14 +766,22 @@ fn main() -> ExitCode {
         .any(|a| matches!(a.as_str(), "--help" | "-h"))
     {
         diagnostic!(
-            "icem-host-dev [--autostart] [--ini PATH] [--port N]\nicem-host-dev [--start] snapshot|get main|lan|raw|header\nicem-host-dev stop|restart\nDevelopment: --modbus-fixture PATH | --bus-live PATH | --station-config PATH\nOptional MQTT publisher: --mqtt-config FILE\nOptional OPC UA server: --opcua-config FILE\nOptional OPC DA sidecar: --opc-da-config FILE"
+            "icem-host-dev [--autostart] [--ini PATH] [--port N] [--protocol-plan FILE]\nicem-host-dev [--start] snapshot|get main|lan|raw|header\nicem-host-dev stop|restart\nDevelopment: --modbus-fixture PATH | --bus-live PATH | --station-config PATH [--bind IP:PORT]\nOptional MQTT publisher: --mqtt-config FILE\nStation default: OPC UA :4840 Anonymous/None. Explicit profile: --opcua-config FILE\nOptional OPC DA sidecar: --opc-da-config FILE"
         );
         return ExitCode::SUCCESS;
     }
     // The existing Host mutex is acquired BEFORE any config create/copy or service I/O.
     // CLI dispatch never acquires this mutex. A losing launch cannot mutate station files.
     #[cfg(windows)]
-    let singleton = match windows::singleton() {
+    let identity = match early_host_identity(&arguments) {
+        Ok(value) => value,
+        Err(error) => {
+            diagnostic!("{error}");
+            return ExitCode::from(2);
+        }
+    };
+    #[cfg(windows)]
+    let singleton = match windows::singleton(&identity) {
         Ok(v) => v,
         Err(e) => {
             diagnostic!("{e}");
@@ -689,9 +803,11 @@ fn main() -> ExitCode {
 
     #[cfg(windows)]
     let console_device = match icem_windows_native::ConsoleControl::install_visible(
-        std::env::var_os("ICEM_HOST_CONSOLE_VISIBLE").is_some_and(|v| v == "1")
-            || (!arguments.iter().any(|a| a == "--autostart")
-                && icem_windows_native::inherited_console_visible()),
+        icem_platform_windows::console::startup_visible(
+            arguments.iter().any(|a| a == "--autostart"),
+            std::env::var_os("ICEM_HOST_CONSOLE_VISIBLE").as_deref(),
+            icem_windows_native::inherited_console_state,
+        ),
     ) {
         Ok(device) => device,
         Err(error) => {
@@ -727,7 +843,14 @@ fn main() -> ExitCode {
         logs.record("Ctrl+C: Host stopped during startup");
         return ExitCode::SUCCESS;
     }
-    let result = run(options, boot, &mut logs, &mut console);
+    let result = run(
+        options,
+        boot,
+        &mut logs,
+        &mut console,
+        #[cfg(windows)]
+        &identity,
+    );
     let restart_console_visible = console.visible();
     #[cfg(windows)]
     if let Err(error) = console.device_mut().finish() {

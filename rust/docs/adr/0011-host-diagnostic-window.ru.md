@@ -45,7 +45,11 @@ UI не выполняет файловый/pipe/network I/O и не вызыв�
 16, nonblocking enqueue, ack/deadline 2 s, протухший запрос не выполняется. RPC queue
 16/5 s сохранена; потерянный ответ не повторяет мутацию. Status/tray читают actual
 HWND visibility; Show восстанавливает minimized, также когда visible уже true.
-Startup сохраняет initial visible inherited console, --autostart/headless скрыт.
+При ручном запуске окно диагностики учитывает видимость исходной консоли.
+Если Windows уже создала окно консоли, но ещё не показала его, Host проверяет
+видимость до 500 мс с интервалом 10 мс. При отсутствии окна и при автозапуске
+ожидания нет. Переданное при перезапуске состояние имеет приоритет, в том числе
+для скрытого окна. Проверки находятся в `tests/console.rs` и `tests/console_stop.rs`.
 Restart передаёт только текущий initial visibility demand через process-local env;
 это не сохранённая настройка и не второй owner состояния.
 

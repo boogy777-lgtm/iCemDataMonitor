@@ -19,6 +19,18 @@ import uuid
 from nplus1_network import exact, freeport, stats
 
 
+# Fail-safe lifetimes only. The finally block stops both children as soon
+# as the measured phases end. The writer also spans the retention probe.
+WRITER_READY_S = 8
+RETENTION_TIMEOUT_S = 18
+HOST_READY_S = 10
+WORKLOAD_S = 12
+SAMPLER_WAIT_S = 45
+SCHEDULING_MARGIN_S = 10
+HOST_LIFETIME_S = HOST_READY_S + WORKLOAD_S + SAMPLER_WAIT_S + SCHEDULING_MARGIN_S
+WRITER_LIFETIME_S = WRITER_READY_S + RETENTION_TIMEOUT_S + HOST_LIFETIME_S + SCHEDULING_MARGIN_S
+
+
 def varint(data, offset):
     value = 0
     for shift in range(0, 70, 7):
@@ -260,9 +272,9 @@ def run(args):
         mutex = 'Local\\icem-live-' + token
         missing_map = 'Local\\icem-live-missing-' + token
         expected = Path('tests/fixtures/bus-v5-minimal.bin').read_bytes()
-        writer = launch([args.harness, '--writer', fixture, mutex, 60000,
+        writer = launch([args.harness, '--writer', fixture, mutex, WRITER_LIFETIME_S * 1000,
                          args.output / 'writer.csv', missing_map], 'writer')
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + WRITER_READY_S
         while not fixture.exists() or fixture.stat().st_size != len(expected):
             if writer.poll() is not None or time.monotonic() > deadline:
                 raise RuntimeError('writer did not initialize fixture')
@@ -272,7 +284,7 @@ def run(args):
         # Retention is a separate phase: never add a second acquisition owner to Host load.
         probe = launch([args.harness, '--probe', fixture, mutex, 12000,
                         args.output / 'retention.csv', missing_map], 'retention')
-        if probe.wait(timeout=18):
+        if probe.wait(timeout=RETENTION_TIMEOUT_S):
             raise RuntimeError('retention probe failed; see retention.log')
         com_words = struct.unpack('>HH', expected[72:76])
         com_bits = com_words[0] | com_words[1] << 16
@@ -281,8 +293,8 @@ def run(args):
             p2 = freeport()
         host = launch([args.binary, '--bus-live', fixture, '--bus-map', missing_map,
                        '--bus-mutex', mutex, '--bind', f'127.0.0.1:{p1}', '--web-bind',
-                       f'127.0.0.1:{p2}', '--duration-ms', 30000, '--theme-file', root / 'theme'], 'host')
-        deadline = time.monotonic() + 10
+                       f'127.0.0.1:{p2}', '--duration-ms', HOST_LIFETIME_S * 1000, '--theme-file', root / 'theme'], 'host')
+        deadline = time.monotonic() + HOST_READY_S
         while True:
             try:
                 with socket.create_connection(('127.0.0.1', p2), timeout=.1):
@@ -314,15 +326,15 @@ def run(args):
         workloads = [('modbus', p1, 2), ('modbus', p1, 50), ('web', p2, 1), ('web', p2, 20)]
         started = time.perf_counter()
         with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
-            futures = [pool.submit(consumer, kind, port, hz, 12, com_bits) for kind, port, hz in workloads]
-            slow = pool.submit(slow_disconnect, p1, p2, 12)
+            futures = [pool.submit(consumer, kind, port, hz, WORKLOAD_S, com_bits) for kind, port, hz in workloads]
+            slow = pool.submit(slow_disconnect, p1, p2, WORKLOAD_S)
             report['consumers'] = [future.result() for future in futures]
             report['slow_client'] = slow.result()
         report['workload_wall_s'] = time.perf_counter() - started
         # 32 x 500 ms already requires >=16 s, before PowerShell startup,
         # collection overhead and scheduling delays on a loaded CI runner.
-        if sampler.wait(timeout=45):
-            raise RuntimeError('process metrics failed')
+        if sampler.wait(timeout=SAMPLER_WAIT_S):
+            raise RuntimeError(f'process metrics failed (Host exit={host.poll()}, writer exit={writer.poll()})')
         metric_log.close()
         metric_log = None
         metrics = [json.loads(line) for line in (args.output / 'process-metrics.jsonl').read_text().splitlines()]

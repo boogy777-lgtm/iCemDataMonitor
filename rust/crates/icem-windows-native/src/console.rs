@@ -83,10 +83,19 @@ pub fn console_restored() -> bool {
 }
 /// Read only, before detachment; never use the inherited console HWND for effects.
 pub fn inherited_console_visible() -> bool {
+    inherited_console_state() == Some(true)
+}
+/// None for a headless process. A newly created window can still be hidden
+/// while the Windows console host completes its first show.
+pub fn inherited_console_state() -> Option<bool> {
     // SAFETY: read-only OS console lookup; no attachment or window change.
     unsafe {
         let window = windows_sys::Win32::System::Console::GetConsoleWindow();
-        !window.is_null() && IsWindowVisible(window) != 0
+        if window.is_null() {
+            None
+        } else {
+            Some(IsWindowVisible(window) != 0)
+        }
     }
 }
 // A static callback never borrows Rust state, locks, waits, allocates or performs I/O.

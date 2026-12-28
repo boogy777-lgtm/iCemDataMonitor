@@ -84,7 +84,7 @@ struct Group {
         std::vector<OPCHANDLE> handles;
         bool valid = results && errors;
         if (valid) for (DWORD i=0; i<count; ++i) {
-            valid = valid && SUCCEEDED(errors[i]) && results[i].vtCanonicalDataType == (i%3==0 ? VT_UI2 : i%3==1 ? VT_I4 : VT_R4);
+            valid = valid && SUCCEEDED(errors[i]) && results[i].dwAccessRights == 3 && results[i].vtCanonicalDataType == (i%3==0 ? VT_UI2 : i%3==1 ? VT_I4 : VT_R4);
             handles.push_back(results[i].hServer);
             CoTaskMemFree(results[i].pBlob);
         }
@@ -190,10 +190,8 @@ static void run(uint64_t writer) {
         }
         CoTaskMemFree(values); CoTaskMemFree(errors); require(valid,"sync native4096 samples");
         VARIANT write{}; write.vt=VT_UI2; write.uiVal=999;
-        errors=nullptr; checked(group.sync->Write(1,handles.data(),&write,&errors),"sync read-only Write RPC");
-        require(errors && FAILED(errors[0]),"sync Write denied"); CoTaskMemFree(errors);
         cancel=99; errors=nullptr;
-        checked(group.async->Write(1,handles.data(),&write,77,&cancel,&errors),"async read-only Write RPC");
+        checked(group.async->Write(1,handles.data(),&write,77,&cancel,&errors),"unsupported SDK async Write RPC");
         require(cancel==0 && errors && FAILED(errors[0]),"async Write early denied/no completion"); CoTaskMemFree(errors);
         // Explicit AsyncRead reaches both independent apartment-bound sinks.
         errors=nullptr;
@@ -253,9 +251,27 @@ static void run(uint64_t writer) {
         checked(group.sync->Read(OPC_DS_DEVICE,3,handles.data(),&values,&errors),"reconnect Read RPC");
         bool valid=values&&errors;
         if(values&&errors) for(unsigned j=0;j<3;++j) { valid=valid&&SUCCEEDED(errors[j]);VariantClear(&values[j].vDataValue); }
-        CoTaskMemFree(values);CoTaskMemFree(errors);require(valid,"reconnect samples");group.remove();
+        CoTaskMemFree(values);CoTaskMemFree(errors);require(valid,"reconnect samples");
+        if (i==39) {
+            // Write after the callback tests. A capture can race the first Read, so
+            // allow either value but require the next generation to restore var0.
+            VARIANT edit{}; edit.vt=VT_UI2; edit.uiVal=999; errors=nullptr;
+            checked(group.sync->Write(1,handles.data(),&edit,&errors),"sync mirror Write RPC");
+            valid=errors && SUCCEEDED(errors[0]);CoTaskMemFree(errors);require(valid,"sync Write result");
+            pump_until([&] {
+                values=nullptr; errors=nullptr;
+                checked(group.sync->Read(OPC_DS_DEVICE,1,handles.data(),&values,&errors),"post-write Read RPC");
+                const bool ok=values && errors && SUCCEEDED(errors[0]) && values[0].vDataValue.vt==VT_UI2;
+                const auto word=ok ? values[0].vDataValue.uiVal : 0;
+                if (values) VariantClear(&values[0].vDataValue);
+                CoTaskMemFree(values);CoTaskMemFree(errors);
+                require(ok && (word==7 || word==999),"mirror value or fresh source");
+                return word==7;
+            });
+        }
+        group.remove();
     }
-    std::puts("Independent STA RPC: owner-thread two-sink callbacks,4096 items,native bits/clock/quality,state,Read/Refresh/Cancel,readonly Write,reentrant teardown,40 reconnects PASS");
+    std::puts("Independent STA RPC: owner-thread two-sink callbacks,4096 items,native bits/clock/quality,state,Read/Refresh/Cancel,sync mirror Write/restore,reentrant teardown,40 reconnects PASS");
 }
 int wmain(int argc,wchar_t** argv) {
     try { require(argc==2,"expected writer FILETIME");run(std::stoull(argv[1]));return 0; }

@@ -59,7 +59,12 @@ impl TelemetryService for Rpc {
                 opc_da: layers.opc_da,
                 set_as_default: layers.set_as_default,
                 sniffer: layers.sniffer.as_ref().is_some_and(|s| s.running),
-                sniffer_available: layers.sniffer.as_ref().is_some_and(|s| s.available),
+                // A registered owner can start a dormant adapter or cancel
+                // automatic retries on a failed one. Running is reported separately.
+                sniffer_available: layers
+                    .sniffer
+                    .as_ref()
+                    .is_some_and(|s| s.available || matches!(s.state.as_str(), "PAUSED" | "FAULT")),
                 last_error: if layers.last_error.is_empty() {
                     layers
                         .sniffer

@@ -80,13 +80,11 @@ fn legacy_witness_predicate_counters_age_rate_and_pause() -> TestResult {
     capture.poll(Duration::from_secs(2));
     assert_eq!(capture.status().frames_per_sec, 0.);
     capture.toggle()?;
-    assert!(capture.status().available);
+    assert!(!capture.status().available);
     assert_eq!(capture.status().state, State::Paused);
-    t.lock()
-        .map_err(|_| "trace")?
-        .frames
-        .push_back(Ok(Some(frame(8, 4))));
+    let reads = t.lock().map_err(|_| "trace")?.reads;
     capture.poll(Duration::from_secs(3));
+    assert_eq!(t.lock().map_err(|_| "trace")?.reads, reads);
     assert_eq!(capture.status().total_frames, 3);
     capture.toggle()?;
     capture.poll(Duration::from_secs(4));
@@ -98,11 +96,11 @@ fn legacy_witness_predicate_counters_age_rate_and_pause() -> TestResult {
     assert_eq!(capture.status().state, State::Stopped);
     drop(capture);
     let t = t.lock().map_err(|_| "trace")?;
-    assert_eq!((t.opens, t.closes), (1, 1));
+    assert_eq!((t.opens, t.closes), (2, 2));
     Ok(())
 }
 #[test]
-fn bounded_busy_poll_fault_retry_and_retained_pause_plan() -> TestResult {
+fn bounded_busy_poll_and_no_reopen_of_disabled_adapter() -> TestResult {
     let t = Arc::new(Mutex::new(Trace {
         repeat: true,
         ..Trace::default()
@@ -117,16 +115,26 @@ fn bounded_busy_poll_fault_retry_and_retained_pause_plan() -> TestResult {
         .frames
         .push_back(Err("adapter removed / EOF".into()));
     capture.poll(Duration::from_secs(1));
-    assert_eq!(capture.status().state, State::Fault);
+    assert_eq!(capture.status().state, State::Paused);
     assert!(!capture.status().available);
     assert!(!capture.status().enabled);
-    assert_eq!(capture.status().last_error, "adapter removed / EOF");
+    assert!(capture.status().last_error.is_empty());
     capture.poll(Duration::from_secs(30));
     assert_eq!(t.lock().map_err(|_| "trace")?.opens, 1);
     capture.poll(Duration::from_secs(31));
-    assert_eq!(t.lock().map_err(|_| "trace")?.opens, 2);
+    assert_eq!(t.lock().map_err(|_| "trace")?.opens, 1);
     assert_eq!(capture.status().state, State::Paused);
+    capture.toggle()?;
+    capture.poll(Duration::from_secs(32));
+    assert_eq!(capture.status().state, State::Fault);
+    assert_eq!(capture.status().last_error, "adapter removed / EOF");
     assert_eq!(capture.status().total_frames, MAX_PACKETS_PER_POLL as u64);
+    capture.toggle()?;
+    assert!(!capture.status().enabled);
+    assert_eq!(capture.status().state, State::Paused);
+    capture.poll(Duration::from_secs(90));
+    let state = t.lock().map_err(|_| "trace")?;
+    assert_eq!((state.opens, state.closes), (2, 2));
     Ok(())
 }
 #[test]
@@ -142,7 +150,7 @@ fn open_failure_and_oversized_frame_fail_closed_without_retrying_toggle() -> Tes
     }
     assert_eq!(t.lock().map_err(|_| "trace")?.opens, 1);
     assert_eq!(capture.status().last_error, "AccessDenied");
-    assert!(capture.toggle().is_err());
+    assert_eq!(capture.status().state, State::Fault);
     {
         let mut t = t.lock().map_err(|_| "trace")?;
         t.fail_open = false;
@@ -188,13 +196,18 @@ fn adapter_selection_follows_actual_legacy_code() -> TestResult {
     Ok(())
 }
 #[test]
-fn legacy_startup_plan_is_distinct_from_actual_capture_gate_d06() -> TestResult {
+fn off_does_not_open_or_read_until_a_successful_manual_start() -> TestResult {
     let trace = Arc::new(Mutex::new(Trace::default()));
-    let mut capture = Capture::new(Device(trace), None, false);
+    let mut capture = Capture::new(Device(trace.clone()), None, false);
     capture.poll(Duration::ZERO);
-    assert_eq!(capture.status().state, State::Running);
+    capture.poll(Duration::from_secs(61));
+    assert_eq!(capture.status().state, State::Paused);
+    assert_eq!(trace.lock().map_err(|_| "trace")?.opens, 0);
+    trace.lock().map_err(|_| "trace")?.fail_open = true;
+    assert!(capture.toggle().is_err());
     assert!(!capture.status().enabled);
-    capture.toggle()?; // controller toggles false -> true; capture remains running
+    trace.lock().map_err(|_| "trace")?.fail_open = false;
+    capture.toggle()?;
     assert!(capture.status().enabled);
     assert_eq!(capture.status().state, State::Running);
     capture.toggle()?;

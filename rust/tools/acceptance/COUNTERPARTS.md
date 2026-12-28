@@ -72,3 +72,26 @@ Linux source-build check: the pinned Mosquitto broker, libmosquitto and CLI comp
 with these exact flags/hook. Dynamic-link inspection shows no SSL/crypto/pthread
 library dependency. This proves the test-only no-TLS build path on Linux; Windows
 MSVC build and interoperability remain separate mandatory runtime evidence.
+
+## MQTT transport checks
+
+The additional `mqtt_tls.json` report covers the Host TLS client through a
+temporary Python SSL endpoint on loopback. The endpoint forwards bytes to the
+same Mosquitto build with TLS disabled. The subscriber verifies retained data
+on separate topics after TLS and mutual TLS. The endpoint also checks the
+client certificate and records handshake rejection for an unrelated CA or
+missing required client certificate. The temporary directory owns the keys.
+Only status, certificate-check outcomes, protocol versions and process logs
+belong in evidence. This does not certify a production broker configuration.
+
+## OPC UA identity checks
+
+The separate `opcua_x509.json` report uses the pinned asyncua client and
+cryptography wheel. The client requests Basic256Sha256 and SignAndEncrypt
+with the test server certificate pinned. An unknown application must receive
+BadCertificateUntrusted. The test checks the rejected DER against its freshly
+created certificate before moving it into the temporary trust store.
+The operator must read the expected fixture value before and after the
+wrong-operator and anonymous attempts. Both attempts require their specific
+OPC UA failure status. A socket failure or timeout fails the test.
+The temporary PKI stays outside the uploaded evidence directory.

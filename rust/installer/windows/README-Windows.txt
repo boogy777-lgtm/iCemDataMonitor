@@ -1,17 +1,34 @@
 iCem Data Monitor - Rust development candidate, Windows x64
 
-This MSI contains the Rust Host, Shell, independent emulator and the original
-.NET Framework 4.8 Burservis.iCem.DataMonitor AddIn DLL. It is not yet a proven
-production replacement. Keep the installed EXEs/assets/templates together.
+The Rust Host, Shell and independent emulator require an original net48 AddIn
+for live iCem data. For external Setup, retain the original DLL and addin-manifest.json
+in the addin folder beside Setup for repair. Integrated Setup embeds both files.
+This is a test build. Keep the installed EXEs/assets/templates together.
 
-Runtime: %ProgramData%\Halliburton\iCem\DataMonitoring
+Applications: %ProgramFiles%\Burservis\iCem Data Monitor
+Station data: %ProgramData%\Halliburton\iCem\DataMonitoring
 AddIn: selected iCem folder\Bin\Modules\Burservis.iCem.DataMonitor.dll
-The Burservis wizard branding comes from the original legacy installer assets.
-The candidate does not automatically replace a registered legacy .NET MSI.
+Remove any previous Data Monitor MSI before installing this version.
+
+On a new station only OPC UA starts. Use opc.tcp://HOSTNAME:4840/ with
+Anonymous and None. Any reachable client can read, subscribe and temporarily
+write typed values under Objects / Bus / varN without authentication or encryption.
+New successful MMF captures restore values. The station does not write to MMF.
+Enable other protocols in Shell. When saving is enabled, Host keeps UA, DA and
+MQTT choices in config.protocols.json beside config.ini. Existing INI files are
+preserved on install. MQTT publishes to a local broker on 1883, topic icem/state.
+Web changes take effect after Host restart. No client IP list is required.
+
+When modbus_on=1, Host listens on all station IPv4 interfaces using
+modbus_port from config.ini (default 502). No IP setup or client list is
+required. Firewall rules stay unchanged. Local and external clients can
+use FC03, FC04, FC06 and FC16.
+Writes affect only the shared mirror. A fresh scan overwrites active zones.
+Inactive zones and spare registers can retain values. No write reaches MMF.
 
 Optional PowerShell 7.4+ launchers:
   .\Start-Host.ps1   (optional: -StationConfig 'C:\path\to\config.ini')
-  .\Start-Shell.ps1 -WebPort 8090
+  .\Start-Shell.ps1
   .\Start-Emulator.ps1
 
 Open the desktop shortcut or icem-shell-dev.exe. Shell starts an absent Host
@@ -19,21 +36,15 @@ once and waits up to 30 seconds. Existing Host is reused. Missing config.ini is
 created with standard defaults; legacy station.ini is copied without deletion.
 Invalid existing configuration is preserved and reported; correct it before
 restarting. Repair restores program files and preserves your settings.
-Shell reads the configured web_port unless explicitly overridden. The original AddIn owns Data.dat in the iCem process.
+Shell uses the local Windows pipe independently of Web. The original AddIn owns Data.dat in the iCem process.
 The emulator remains independent and fresh COM/LAN streams default OFF.
 No live config, Data.dat or proprietary SDK DLL is shipped.
 
 The optional desktop shortcut targets Shell. The optional autostart entry targets
 Host --autostart, never the emulator. Host creates missing config after acquiring its existing singleton.
-Upgrade and uninstall preserve runtime-created config/data/logs; uninstall removes
-only MSI-owned files, DLL, shortcut and Run value. The candidate is visible in
-installed applications. No recursive wipe or process-name kill scripts run.
-The installer first requests normal closure of applications/services using its
-files. Select the explicit force checkbox only after saving your work in iCem;
-unresponsive file owners may then be forcibly closed. This choice applies only to
-this operation. Follow any Windows reboot request before considering setup complete.
-Rerun the same MSI and choose Repair to restore missing/corrupt files. Saved paths
-and options are recovered automatically; explicit command-line choices win.
+Close iCem and the monitor before maintenance. Rerun Setup to repair
+program files. Saved paths and options are reused on upgrade. Earlier versions
+are blocked. Removal via Installed apps keeps station configuration, data and logs.
 
 Rust/.NET SDK is not needed to run Rust EXEs. The AddIn uses the .NET Framework
 runtime of the original iCem application. Npcap/COM drivers remain external.
@@ -43,7 +54,9 @@ Hardware, MMF/ACL, Explorer/GPU/DPI/IME, visual and production cutover acceptanc
 remain separate gates.
 
 
-Optional OPC DA synchronous read profile: icem-opc-da-sidecar.exe is included.
-Host starts it only with --opc-da-config FILE. Installation does not register
-COM classes, OPC Foundation proxy/stubs, OPCEnum or DCOM permissions.
-Windows COM/client acceptance remains open; this is a development profile.
+OPC DA is off by default. When enabled Host starts icem-opc-da-sidecar.exe.
+DA2 supports known ItemIDs, callbacks and synchronous writes to the DA mirror.
+Inno maps the existing iCem.Rust.ReadOnlyDA.1 ProgID to the x64 CLSID for
+clients of the running server. A conflicting third-party identity is preserved.
+No server-side Browse or asynchronous writes. OPC Foundation proxy/stubs,
+OPCEnum and DCOM permissions remain separate Windows prerequisites.

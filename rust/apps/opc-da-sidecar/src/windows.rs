@@ -1,5 +1,6 @@
+use crate::mirror::{Mirror, WriteError};
 use icem_bus::Value as BusValue;
-use icem_opc_da_codec::{READY, Received, read_next_frame};
+use icem_opc_da_codec::{READY, read_next_frame};
 use opc_classic_types::{Error, ErrorCode, Guid, Result, Timestamp, Value, ValueType};
 use opc_classic_utils::{
     ComApartment,
@@ -26,10 +27,10 @@ use std::{
 };
 const INVALID_HANDLE: ErrorCode = ErrorCode::from_raw(0xc0040001_u32.cast_signed());
 const UNKNOWN_ITEM: ErrorCode = ErrorCode::from_raw(0xc0040007_u32.cast_signed());
-const BAD_RIGHTS: ErrorCode = ErrorCode::from_raw(0xc0040006_u32.cast_signed());
+const BAD_TYPE: ErrorCode = ErrorCode::from_raw(0xc0040004_u32.cast_signed());
 const MAX_GROUPS: usize = 32;
 const MAX_ITEMS: usize = 4096;
-type Model = Arc<Mutex<Option<Received>>>;
+type Model = Arc<Mutex<Option<Mirror>>>;
 fn lock<T>(mutex: &Mutex<T>) -> Result<MutexGuard<'_, T>> {
     mutex
         .lock()
@@ -143,7 +144,7 @@ impl Group {
             result.push(ServerItemResult::success(ServerAddedItem {
                 server_handle: ServerItemHandle::from_raw(handle),
                 canonical_data_type: ty,
-                access_rights: 1,
+                access_rights: 3, // OPC_READABLE | OPC_WRITEABLE
                 blob: Vec::new(),
             }));
         }
@@ -307,9 +308,31 @@ impl DaGroupService for Group {
         if values.len() > MAX_ITEMS {
             return Err(Error::out_of_memory("DA batch limit4096"));
         }
+        let mut model = lock(&self.model)?;
+        let items = lock(&self.items)?;
+        let now = Instant::now();
+        let filetime = Timestamp::from_system_time(SystemTime::now())?.ticks();
         Ok(values
             .iter()
-            .map(|_| ServerItemResult::failure(BAD_RIGHTS))
+            .map(|(handle, value)| {
+                let Some(item) = items.entries.get(&handle.raw()) else {
+                    return ServerItemResult::failure(INVALID_HANDLE);
+                };
+                let Some(mirror) = model.as_mut() else {
+                    return ServerItemResult::failure(UNKNOWN_ITEM);
+                };
+                let value = match value {
+                    Value::U16(word) => BusValue::Word(*word),
+                    Value::I32(seconds) => BusValue::ComUnixSeconds(*seconds),
+                    Value::F32(float) => BusValue::Float32(*float),
+                    _ => return ServerItemResult::failure(BAD_TYPE),
+                };
+                match mirror.write(item.address, value, filetime, now) {
+                    Ok(()) => ServerItemResult::success(()),
+                    Err(WriteError::UnknownItem) => ServerItemResult::failure(UNKNOWN_ITEM),
+                    Err(WriteError::BadType) => ServerItemResult::failure(BAD_TYPE),
+                }
+            })
             .collect())
     }
 }
@@ -339,7 +362,10 @@ impl DaService for Service {
             start_time: self.start,
             current_time: Timestamp::from_system_time(SystemTime::now())?,
             last_update_time: Timestamp::from_ticks(0),
-            state: if model.as_ref().is_some_and(|m| m.current(Instant::now())) {
+            state: if model
+                .as_ref()
+                .is_some_and(|m| m.source.current(Instant::now()))
+            {
                 ServerState::Running
             } else {
                 ServerState::CommunicationFault
@@ -347,7 +373,8 @@ impl DaService for Service {
             group_count: groups.len() as u32,
             bandwidth: 0,
             version: (0, 1, 0),
-            vendor_info: "iCem read-only DA2 callback subset; browse/full DA3 unsupported".into(),
+            vendor_info:
+                "iCem DA2 mirror; synchronous writes, callbacks; browse/full DA3 unsupported".into(),
         })
     }
     fn add_group(&self, handle: u32, _: GroupOptions) -> Result<Arc<dyn DaGroupService>> {
@@ -394,12 +421,12 @@ fn registration(remove: bool) -> std::result::Result<(), String> {
         for (key, value) in [
             (
                 format!("{root}\\CLSID\\{CLSID}"),
-                "iCem Rust read-only DA synchronous profile",
+                "iCem Rust DA synchronous mirror",
             ),
             (format!("{root}\\CLSID\\{CLSID}\\ProgID"), PROG_ID),
             (
                 format!("{root}\\{PROG_ID}"),
-                "iCem Rust read-only DA synchronous profile",
+                "iCem Rust DA synchronous mirror",
             ),
             (format!("{root}\\{PROG_ID}\\CLSID"), CLSID),
         ] {
@@ -520,7 +547,13 @@ pub fn run() -> std::result::Result<(), String> {
         }
         previous = Some(frame.sequence);
         let sequence = frame.sequence;
-        *lock(&model).map_err(|e| e.to_string())? = Some(Received::new(frame, credit_issued));
+        {
+            let mut slot = lock(&model).map_err(|e| e.to_string())?;
+            match slot.as_mut() {
+                Some(mirror) => mirror.publish(frame, credit_issued),
+                None => *slot = Some(Mirror::new(frame, credit_issued)),
+            }
+        }
         // Anchor before granting the next credit, including a blocked ACK write.
         credit_issued = Instant::now();
         output
@@ -537,13 +570,13 @@ mod tests {
     use icem_opc_da_codec::Frame;
     use opc_da_bindings::client::DaClient;
     #[test]
-    fn safe_com_client_reads_native_types_and_write_is_denied()
+    fn safe_com_clients_share_typed_mirror_writes()
     -> std::result::Result<(), Box<dyn std::error::Error>> {
         let now = Instant::now();
         let snapshot = Arc::new(icem_bus::Snapshot::decode(include_bytes!(
             "../../../tests/fixtures/bus-v5-minimal.bin"
         ))?);
-        let received = Received::new(
+        let received = Mirror::new(
             Frame {
                 sequence: 1,
                 generation: 1,
@@ -556,7 +589,8 @@ mod tests {
         );
         let model = Arc::new(Mutex::new(Some(received)));
         let apartment = ComApartment::mta()?;
-        let server = DaServer::new(Service::new(model, Arc::new(Limits::new()))?);
+        let limits = Arc::new(Limits::new());
+        let server = DaServer::new(Service::new(model.clone(), limits.clone())?);
         let client = DaClient::from_object(&apartment, &server.object())?;
         let group = client.add_group(GroupOptions::new("acceptance"))?;
         let items = group.add_items(&[
@@ -584,11 +618,60 @@ mod tests {
         assert!(matches!(samples[2].value,Value::F32(v) if v.to_bits()==0x7fc01234));
         assert_eq!(samples[0].timestamp.ticks(), 0);
         assert!(samples[1].timestamp.ticks() > 0);
-        let written = group.write(&[opc_da_bindings::client::WriteValue {
-            server_handle: handles[0],
-            value: Value::U16(1),
-        }])?;
-        assert!(written[0].is_err());
+        use opc_da_bindings::client::WriteValue;
+        let written = group.write(&[
+            WriteValue {
+                server_handle: handles[0],
+                value: Value::U16(1),
+            },
+            WriteValue {
+                server_handle: handles[1],
+                value: Value::I32(42),
+            },
+            WriteValue {
+                server_handle: handles[2],
+                value: Value::F32(-0.0),
+            },
+            WriteValue {
+                server_handle: handles[1],
+                value: Value::F32(45.0),
+            },
+            WriteValue {
+                server_handle: ServerItemHandle::from_raw(u32::MAX),
+                value: Value::U16(7),
+            },
+        ])?;
+        assert_eq!(written.len(), 5);
+        assert!(written[..3].iter().all(std::result::Result::is_ok));
+        assert!(written[3..].iter().all(std::result::Result::is_err));
+        let peer = DaServer::new(Service::new(model, limits)?);
+        let peer_client = DaClient::from_object(&apartment, &peer.object())?;
+        let reader = peer_client.add_group(GroupOptions::new("other-group"))?;
+        let aliases = reader.add_items(&[
+            ItemSpec::new("var0", 8),
+            ItemSpec::new("var4", 9),
+            ItemSpec::new("var10", 10),
+        ])?;
+        let aliases = aliases
+            .iter()
+            .map(|item| {
+                item.as_ref()
+                    .map(|i| i.server_handle)
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for source in [DataSource::Device, DataSource::Cache] {
+            let result = reader.read(source, &aliases)?;
+            let edited = result
+                .iter()
+                .map(|item| item.as_ref().map_err(|e| e.to_string()))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            assert!(matches!(edited[0].value, Value::U16(1)));
+            assert!(matches!(edited[1].value, Value::I32(42)));
+            assert!(matches!(edited[2].value, Value::F32(v) if v.to_bits() == 0x80000000));
+            assert_eq!(edited[1].quality, 0xd8);
+        }
+        reader.close(false)?;
         group.close(false)?;
         Ok(())
     }
@@ -598,7 +681,7 @@ mod tests {
         let snapshot = Arc::new(icem_bus::Snapshot::decode(include_bytes!(
             "../../../tests/fixtures/bus-v5-minimal.bin"
         ))?);
-        let model = Arc::new(Mutex::new(Some(Received::new(
+        let model = Arc::new(Mutex::new(Some(Mirror::new(
             Frame {
                 sequence: 1,
                 generation: 1,
@@ -629,7 +712,7 @@ mod tests {
         assert_eq!(quality(DataSource::Cache)?, 0x1c);
         assert_eq!(quality(DataSource::Device)?, 0xc0);
         // DEVICE activity independence does not turn failed producer data GOOD.
-        *lock(&model)? = Some(Received::new(
+        *lock(&model)? = Some(Mirror::new(
             Frame {
                 sequence: 2,
                 generation: 1,
@@ -651,7 +734,7 @@ mod tests {
         let snapshot = Arc::new(icem_bus::Snapshot::decode(include_bytes!(
             "../../../tests/fixtures/bus-v5-minimal.bin"
         ))?);
-        let model = Arc::new(Mutex::new(Some(Received::new(
+        let model = Arc::new(Mutex::new(Some(Mirror::new(
             Frame {
                 sequence: 1,
                 generation: 1,

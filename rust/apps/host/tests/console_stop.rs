@@ -146,9 +146,19 @@ fn manual_restart_and_autostart_quit(
     let icon =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/iCemDataMonitor.ico");
     let root = std::env::temp_dir().join(format!("icem-console-autostart-{}", std::process::id()));
-    std::fs::create_dir_all(&root)?;
+    std::fs::create_dir(&root)?;
+    // This test exercises console/tray lifecycle, not COM. An explicit OFF keeps
+    // it from launching an installed DA sidecar if one happens to be beside Host.
+    let station = icem_config::IniOptions {
+        opcda_on: 0,
+        lansniffer_on: 0,
+        mmf_path: root.join("absent-bus.dat").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    std::fs::write(root.join("config.ini"), station.render())?;
     for autostart in [false, true] {
         let pipe = format!("icem-console-start-{}-{autostart}", std::process::id());
+        let identity = icem_platform_windows::HostIpcIdentity::for_pipe(&pipe)?;
         let mut command = Command::new(env!("CARGO_BIN_EXE_icem-host-dev"));
         if autostart {
             command
@@ -192,7 +202,7 @@ fn manual_restart_and_autostart_quit(
                 // One explicit mutation. Reconnect only observes this unique pipe;
                 // the original process exits and its own restart path launches the successor.
                 assert!(icem_windows_native::signal_existing_event(
-                    icem_platform_windows::HOST_RESTART
+                    &identity.restart
                 )?);
                 wait(
                     &mut child.0,
@@ -216,11 +226,10 @@ fn manual_restart_and_autostart_quit(
                 .set_console_visible(SetConsoleVisibleRequest { visible: autostart })
                 .await?;
             assert!(icem_windows_native::signal_existing_event(
-                icem_platform_windows::HOST_SHUTDOWN
+                &identity.shutdown
             )?);
             let deadline = Instant::now() + Duration::from_secs(5);
-            let mutex =
-                icem_windows_native::NamedMutex::open_or_create(icem_platform_windows::HOST_MUTEX)?;
+            let mutex = icem_windows_native::NamedMutex::open_or_create(&identity.mutex)?;
             loop {
                 if let Some(guard) = mutex.lock(Duration::ZERO)? {
                     drop(guard);

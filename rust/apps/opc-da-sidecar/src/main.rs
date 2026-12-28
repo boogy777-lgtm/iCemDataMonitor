@@ -1,4 +1,6 @@
 #![forbid(unsafe_code)]
+#[cfg(any(windows, test))]
+mod mirror;
 #[cfg(windows)]
 mod windows;
 fn main() {

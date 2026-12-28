@@ -1,6 +1,6 @@
 param([Parameter(Mandatory)][string]$RepoRoot)
 $ErrorActionPreference = 'Stop'
-$Core = Join-Path $RepoRoot 'iCemEmule.Core'
+$Core = Join-Path $RepoRoot 'dotnet/src/iCemEmule.Core'
 $Files = @(
     (Join-Path $PSScriptRoot 'EmulatorOracleGlobals.cs'),
     (Join-Path $Core 'Core/DeviceTemplate.cs'),
@@ -20,6 +20,6 @@ $Files = @(
     (Join-Path $Core 'Dfb/Blocks/TotalizerBlock.cs'),
     (Join-Path $PSScriptRoot 'EmulatorOracle.cs')
 )
-$Files += @((Join-Path $RepoRoot 'iCemDataMonitor.Sdk/Diagnostics/OwnedFileLog.cs'),(Join-Path $RepoRoot 'iCemDataMonitor.Sdk/Diagnostics/StationFileLog.cs'))
+$Files += @((Join-Path $RepoRoot 'dotnet/src/iCemDataMonitor.Sdk/Diagnostics/OwnedFileLog.cs'),(Join-Path $RepoRoot 'dotnet/src/iCemDataMonitor.Sdk/Diagnostics/StationFileLog.cs'))
 Add-Type -Path $Files -CompilerOptions '/nullable:enable' -IgnoreWarnings
 [EmulatorOracle]::Run($RepoRoot)

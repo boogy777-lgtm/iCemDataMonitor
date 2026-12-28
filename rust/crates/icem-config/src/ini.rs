@@ -1,4 +1,4 @@
-//! Closed config.ini schema, matching IniConfig/IniOptions in the pinned .NET tree.
+//! Closed config.ini schema; station-only SDK profiles live outside the shared INI.
 use crate::text_file::decode_read_all_text as decode_text;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -56,10 +56,10 @@ macro_rules! ini_fields {
     }
 }
 ini_fields! {
-    modbus_on: i32 = 1 => ("station", Flag, false),
-    web_on: i32 = 1 => ("station", Flag, true),
+    modbus_on: i32 = 0 => ("station", Flag, false),
+    web_on: i32 = 0 => ("station", Flag, true),
     opcda_on: i32 = 0 => ("station", Flag, false),
-    lansniffer_on: i32 = 1 => ("station", Flag, false),
+    lansniffer_on: i32 = 0 => ("station", Flag, false),
     ui_set_as_default: i32 = 1 => ("station", Flag, true),
     web_remote_on: i32 = 0 => ("station", Flag, true),
     modbus_port: i32 = 502 => ("station", Port, false),

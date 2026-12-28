@@ -1,29 +1,74 @@
-# Windows installer: Rust applications + original net48 AddIn
+# Windows x64 installer for Rust
 
-Build on Windows x64 in PowerShell 7.4+, with Git, rustup, MSVC x64/Windows SDK,
-.NET SDK 10 and the installed Halliburton iCem SDK. Rust is pinned by
-`rust-toolchain.toml`; WiX/extensions use the existing 5.0.2 pin in
-`installer/.config/dotnet-tools.json`. No Linux application build is required.
+Rust ships a native Inno Setup executable and its SHA-256 file. The integrated package
+contains Host, Shell, the independent emulator, the OPC DA sidecar, catalogs,
+launchers and the original .NET Framework 4.8 AddIn. It remains a development
+candidate. The legacy .NET MSI and separate OPC Runtime have their own builders.
 
-From the repository root:
+## Build from the repository root
+
+Use Windows x64, Git, PowerShell 7.6 on .NET 10 first on PATH, MSVC with the
+Windows SDK, .NET SDK 10, rustup with the pinned Rust toolchain, Inno Setup
+6.7.4 and the real iCem SDK or a verified AddIn bundle. Use `-CompilerPath`
+for a nonstandard ISCC.exe location. In GitHub Actions the resolver can extract
+a private compiler into RUNNER_TEMP after verifying the pinned download hash.
 
 ```powershell
 pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
 ```
 
-Deliverables: `dist/rust/iCemDataMonitor-rust-dev-0.1.0-windows-x64.msi` and
-`.msi.sha256`. A ZIP/checksum remains an internal verified build intermediate.
-Only the MSI/checksum is uploaded for a real release. `-OutputDirectory` selects
-another output folder: relative paths are resolved from the repository root,
-absolute paths are honored. The standalone `Build-WindowsMsi.ps1` defaults to
-the supplied archive's directory and uses the same override rule. Existing
-files/versions are not overwritten. Cargo `rust/target/` and .NET `bin/obj`
-are build intermediates, not delivery folders.
+The example creates `dist/rust/iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe`
+and `.exe.sha256`. The checked ZIP and its checksum are intermediate files.
+Relative output directories resolve against the repository root. Existing outputs
+are never replaced. The build requires a clean checkout.
+
+## Installation and maintenance
+
+Run Setup as administrator and select the iCem folder that contains Bin.
+For unattended installation use the following command.
+
+```powershell
+.\iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe /VERYSILENT /NORESTART /ICEMDIR="C:\Program Files\Halliburton\iCem"
+```
+
+| Resource | Location and ownership |
+|---|---|
+| Applications | `%ProgramFiles%\Burservis\iCem Data Monitor` by default, configurable via `/DIR` |
+| Station | `%ProgramData%\Halliburton\iCem\DataMonitoring` retains config.ini, Data.dat and logs. Setup creates the directory and leaves the data in place on uninstall. |
+| Module | `<ICEMDIR>\Bin\Modules\Burservis.iCem.DataMonitor.dll`. Provenance stays in `addin` beside Host. |
+| Optional tasks | Desktop shortcut opens Shell. The installing user's Run entry starts Host with `--autostart`. Both default off. The emulator always starts separately. |
+
+On a fresh station only OPC UA starts. Connect to `opc.tcp://HOSTNAME:4840/`
+using Anonymous and None. Every client that can reach the station can read
+and temporarily write Bus variables. The next fresh MMF capture restores values.
+The native panel uses the local Windows pipe even with Web off. Use the panel
+to enable Modbus, DA, MQTT, Web or passive capture. Web changes apply after restart.
+
+With Modbus enabled, Host listens on all station IPv4 interfaces on the
+configured port (default 502). Setup requires no IP address. Host does not filter
+clients by IP. LAN and local clients have the same FC03/04/06/16 contract.
+Writes affect the shared register mirror only. Each fresh tick restores active
+zones. Inactive and reserve registers retain their values. Verify station firewall
+and network policy separately. Setup never changes firewall rules, installs OPC
+Core Components or configures DCOM. See [station profiles](../docs/STATION_RECOVERY.ru.md).
+
+Setup maps the x64 OPC DA ProgID `iCem.Rust.ReadOnlyDA.1` to the sidecar CLSID
+for clients of the running server. It skips an existing foreign identity and
+logs the conflict. It does not configure COM autoactivation, OPCEnum or DCOM.
+The original ProgID remains compatible with existing clients.
+
+Setup blocks both registered Data Monitor MSI families and an existing unowned
+AddIn. Back up station data and remove any previous MSI through Installed apps
+before switching. Earlier MSI installers cannot detect this new Inno identity.
+Do not install them over an Inno installation. Close iCem and the monitor before
+upgrading. Re-run the same version to repair program files. Later versions reuse
+the saved paths and selected tasks. Downgrades are rejected. Uninstall
+first to change destinations. Remove via Installed apps.
 
 ## AddIn is mandatory
 
 The builder first compiles the unchanged
-`Burservis.iCem.DataMonitor/Burservis.iCem.DataMonitor.csproj` as Release x64,
+`shared/icem-addin/src/Burservis.iCem.DataMonitor.csproj` as Release x64,
 .NET Framework 4.8, using its original vendor reference paths under
 `C:\Program Files\Halliburton\iCem\Bin`. Every SDK reference must exist; absence
 fails before the expensive Rust build. The previous legacy script's warning/skip
@@ -34,7 +79,7 @@ and original build script are not rewritten.
 An SDK machine can prepare a bundle separately:
 
 ```powershell
-.\rust\tools\Build-LegacyAddin.ps1 -OutputDirectory D:\Builds\net48-addin
+.\shared\icem-addin\tools\Build-LegacyAddin.ps1 -OutputDirectory D:\Builds\net48-addin
 .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0 -AddinDirectory D:\Builds\net48-addin
 ```
 
@@ -49,117 +94,42 @@ SDK DLLs are never redistributed. Bundle metadata/hashes provide traceability an
 integrity, not signing or independent proof of execution compatibility. Use a
 trusted SDK machine; final iCem load/behavior acceptance remains open.
 
-## Audited MSI ownership (architecture v3.1)
+## Payload and lifecycle checks
 
-See [the mechanism audit](../docs/INSTALLER_AUDIT.ru.md). Rust owns a small
-`Product.wxs`; it no longer projects the entire legacy wizard/policy. The original
-`gen-payload.ps1`, `gen-ui-bmps.ps1`, Burservis PNG and icon remain reused unchanged.
-There is one inventory, not a second manually maintained MSI file list.
-
-| Behavior | Rust MSI |
-|---|---|
-| Branding | Original Burservis logo, regenerated banner/dialog BMPs and original app icon; no post-build SQL patches |
-| Runtime | `%ProgramData%\Halliburton\iCem\DataMonitoring` (`MONITORROOT`) |
-| Registries | Original Host registry (3507 variables) under `templates/`; original emulator registry (140 variables) and other templates under `emulator/templates/`; launchers read role paths from manifest |
-| AddIn | `[ICEMDIR]\Bin\Modules\Burservis.iCem.DataMonitor.dll`; provenance stays in runtime `addin/` |
-| iCem path | Standard default in the directory wizard; explicit CLI/wizard ICEMDIR remains authoritative |
-| In-use files | Native Restart Manager: graceful shutdown by default, explicit per-operation force checkbox for unresponsive file owners; no WMI/process-name kills; Cancel before execute leaves owners untouched, rollback cannot restore processes already closed by RM |
-| Desktop/autostart | Opt-in, default OFF. Desktop targets Shell; installing user's HKCU Run targets Host `--autostart`; emulator never autostarts. Task Manager disable state is not erased |
-| Replacement / N → N+1 | Separate stable Rust UpgradeCode and component GUID namespace; independent same-version ProductCodes replace transactionally, lower numeric versions are blocked; saved paths/options restored automatically |
-| Uninstall | Removes only MSI-owned files/AddIn/options; preserves user-created config/data/logs. No recursive wipe |
-| Registration | Visible in installed applications; standard MSI uninstall/repair |
-| Legacy cutover | Registered legacy MSI detected with OnlyDetect blocks incoming installation; installed Rust maintenance/removal remains available; legacy is never automatically removed |
-
-Repeat launching the same MSI repairs missing **and corrupt** owned files, with
-saved runtime/AddIn paths and options. The maintenance wizard offers Repair and
-shows the options page, including explicit force consent; silent repeated `/i`
-also performs full repair. Explicit path/option properties override saved values.
-`CREATEDESKTOPSHORTCUT=0 ADDAUTOSTART=0` disables the native option components;
-subsequent launches preserve that choice. `MSIRMSHUTDOWN=1` is the silent equivalent
-of the force checkbox; it is never saved. Restart Manager first requests graceful
-closure, then can force unresponsive owners after native deadlines. User-created
-config/data/logs are preserved. A reboot-required result is not a verified complete
-installation; the release gate requires exit 0 and verifies the installed hashes.
-No config or Data.dat is shipped/created by packaging. Legacy .NET MSI is separate
-and unchanged.
-
-This remains a **Rust development candidate**, retaining `*-dev.exe` names.
-Production cutover is not enabled merely by adding an installer. [Host E11](../docs/HOST_E11.ru.md) implements automatic Shell ensure, bounded startup,
-CLI and copy-only configuration discovery/default creation. Invalid existing settings
-remain intact and block startup with diagnostics. The MSI grants inherited
-Users Modify on the canonical station directory, including relocated runtime installs, matching legacy. Supplied PowerShell
-launchers remain optional. Hardware/UI/iCem acceptance stays open.
-
-## Payload integrity
-
-`windows-payload.json` schema 2 inventories Host, Shell, emulator and the OPC DA sidecar, original icons,
-logo, launchers, canonical templates and mandatory AddIn mount. New runtime files
-enter this inventory once. The unchanged legacy harvester receives a staged runtime
-and a separate AddIn mount; its output must cover every file exactly once and
-contain exactly one DLL in `Payload.Addin`. Manifest/source collisions, non-AMD64
-EXEs, missing/extra/tampered files, absent/mismatched AddIn and escaping paths fail.
+`windows-payload.json` is the release inventory. `Build-WindowsInno.ps1`
+rechecks ZIP, extracted file sizes and hashes, inventory, architecture and
+AddIn inputs before generating the Inno file list. Only the AddIn DLL leaves
+the application directory. Inno writes an uninstall log for its own entries.
 
 `release-manifest.json` schema 2 records source commit, compiler, release/static
-CRT target and all payload SHA256/size values. ZIP staging/extraction is validated.
-MSI is built with high CAB compression and warnings/validation errors fail the
-build. No .NET10/WinAppSDK/WebView2 runtime payload is added; net48 belongs to the
-original iCem process. Npcap/COM drivers remain external. Signing is not implemented.
-Only owned temporary build directories are cleaned; unrelated bin/obj trees and
-original assets are not deleted or regenerated in place.
+CRT target, the explicitly selected `ordinal_identity_provider` and all payload
+SHA256/size values. Unmarked older schema-2 archives remain readable without
+guessing their provider. `Build-WindowsRelease.ps1 -OrdinalProvider icu-19045`
+or `icu-26100` selects the same profile for the full test gate and the build;
+the build host must match the selected measured provider. The binary does not
+auto-switch for a different deployment machine. See
+[provider policy](../docs/ORDINAL_PROVIDERS_2026-11-11.ru.md). ZIP staging/extraction is validated.
+No .NET 10 desktop runtime or SDK files are bundled. Signing and real iCem
+load, upgrade under load, recovery after interruption and hardware acceptance
+are open.
 
-## GitHub: N+1 and SDK build options
+On a disposable elevated Windows VM run `rust/tools/Test-WindowsInno.ps1
+-AllowMachineChanges`. CI compiles the production script with output disabled,
+then runs two synthetic packages with isolated AppId, paths and station data.
+The test checks conflicts, absence of network settings, install, repair, numeric upgrade,
+downgrade rejection, removal, hashes of both destinations and preservation of
+user files. It publishes only logs. The PR also checks historical WiX/MSI
+compatibility separately. The Rust release workflow skips building the old MSI
+and runs executable and browser checks on the real extracted ZIP.
 
-After the workflows reach main:
+## GitHub builds and external AddIn
 
-1. On a trusted Windows machine, register a self-hosted runner with labels
-   `Windows`, `X64`, `icem-sdk` and the real licensed SDK at the original paths.
-   Runner registration/SDK provisioning is external; this change does not perform it.
-2. Either run **rust-windows-release** with `sdk_runner: true`, or first run
-   **rust-addin-build** on that runner and supply its successful run ID as
-   `addin_run_id` to a hosted **rust-windows-release** run.
-3. The release workflow verifies the artifact comes from the successful manual SDK
-   workflow in this repository, binds its manifest commit to that run, and compares
-   AddIn input hashes with the current source. A plain hosted runner with neither
-   SDK nor verified AddIn bundle cannot make a complete release.
-4. `version: next` advances the highest `rust-vX.Y.Z` tag/release/draft patch,
-   starting at `0.1.0`. Explicit higher `x.y.z` selects a minor/major version.
-   Legacy `vX.Y.Z` tags are separate. MSI limits are `255.255.65535`.
-5. `publish: false` uploads an Actions artifact; `true` also creates a private-repo
-   draft prerelease after all real release checks. It never merges PRs, retries
-   mutations or replaces existing assets. Manual runs are serialized.
-
-## Evidence: installer contracts versus real release
-
-On PRs, the Windows `installer-contracts` job validates packaging and builds independent same-version, higher-version and test-only failing
-MSIs with test runtime bytes (a Windows system EXE) and a synthetic managed DLL. It exercises
-**native WiX authoring, original branding generation and Windows Installer**:
-fresh wizard custom AddIn path and Cancel, install N, two mounts, shortcut/autostart targets, repeated repair of missing/corrupt files, saved preferences, graceful/explicit force file-owner shutdown with same-name foreign process isolation, independent same-version replacement, transaction failure after InstallExecute with restored prior hashes/registration/options/configuration, upgrade N+1, blocked downgrade,
-then removal of owned resources while retaining unowned data. Default opt-out is also tested. It publishes logs, never a fixture MSI. This proves
-installer mechanics, not an actual AddIn build or Rust runtime behavior.
-
-The native wizard is also exercised through Windows UI Automation: checkbox
-defaults, saved and explicit zero choices, force on/off, Back, live AddIn owner surviving Cancel with force checked, a repair that closes that owner with explicit UI force consent, maintenance Remove, and a repair
-that commits opt-out, then reopens with it unchecked. UI uses null for unchecked;
-only the execute sequence converts this to numeric zero. Force consent is never
-saved. A registry-only MSI with the legacy UpgradeCode checks native family
-detection, blocked incoming installation and available existing repair/removal.
-Full UI also requires selecting “Close the applications and attempt to restart them”
-and OK in the standard Files in Use dialog when it appears; the force checkbox
-does not bypass that confirmation. Committed UI probes acknowledge only that
-identified native dialog once, without accepting Ignore or reboot prompts.
-Cancel is tested before execute; rollback cannot restore already closed processes. Interaction checks do not establish visual/DPI acceptance.
-
-A manually requested real release additionally requires the real SDK-built AddIn,
-full baseline/scaffold/Rust checks, optimized MSVC runtime binaries, extracted EXE
-smoke checks and Chrome/theme contracts. The prior release attempt on `5d464d1`
-failed before MSI creation in the unchanged Rust pipe rebind test; a separate full
-Windows Rust CI passed that same head. That lifecycle race is recorded in PR #4,
-not bypassed by packaging. SDK-backed release, visual wizard acceptance, iCem DLL
-loading and production/offline/failure/running-process acceptance remain open. The new lifecycle fixture cases require a Windows run; test-only injected rollback is not production rollback evidence.
-
-
-The bundled `icem-opc-da-sidecar.exe` remains opt-in through Host
-`--opc-da-config`; installation does not start it or register COM classes,
-proxy/stubs, OPCEnum or DCOM permissions. The synchronous DA development profile
-and its open client/registration acceptance gates are documented in
-[OPCDA_P7B](../docs/OPCDA_P7B.ru.md).
+See the [beta runbook](../../docs/release.md). With no SDK inputs, a beta
+uses a schema-3 archive with the approved external AddIn hashes. The setup
+requires the original DLL and manifest in an adjacent `addin` directory,
+including during repair. The final installer verifies both files during copying.
+The build compares current project inputs with the recorded Git revision and
+requires full history. Local full builds still use schema 2 with an embedded
+AddIn. GitHub allows embedded builds only from private main via an
+`icem-sdk` Windows x64 runner or a verified manual `rust-addin-build` run.
+Only an explicit beta version change on main requests an automatic draft.

@@ -5,6 +5,8 @@ use std::{io::Read, net::SocketAddr, path::Path, time::Duration};
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
+    #[serde(default)]
+    transport: super::transport::Settings,
     broker: SocketAddr,
     client_id: String,
     topic: String,
@@ -15,6 +17,7 @@ struct Input {
 }
 #[derive(Clone)]
 pub struct Config {
+    pub(super) transport: rumqttc::Transport,
     pub(super) broker: SocketAddr,
     pub(super) client_id: String,
     pub(super) topic: String,
@@ -24,6 +27,20 @@ pub struct Config {
     pub(super) reconnect: Duration,
 }
 impl Config {
+    /// Prepared for the Shell switch. No connection is attempted until enabled.
+    pub fn station() -> Self {
+        Self {
+            transport: rumqttc::Transport::tcp(),
+            broker: SocketAddr::from(([127, 0, 0, 1], 1883)),
+            client_id: "icem-monitor".into(),
+            topic: "icem/state".into(),
+            qos: rumqttc::QoS::AtLeastOnce,
+            retain: true,
+            interval: Duration::from_millis(200),
+            reconnect: Duration::from_secs(2),
+        }
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let mut bytes = Vec::new();
         std::fs::File::open(path)
@@ -38,12 +55,8 @@ impl Config {
     }
     pub(super) fn parse(bytes: &[u8]) -> Result<Self, String> {
         let input: Input =
-            serde_json::from_slice(bytes).map_err(|e| format!("MQTT config: {e}"))?;
-        if input.broker.port() == 0
-            || input.broker.ip().is_unspecified()
-            || input.broker.ip().is_multicast()
-            || matches!(input.broker.ip(), std::net::IpAddr::V4(ip) if ip.is_broadcast())
-        {
+            crate::config_object::parse(bytes).map_err(|e| format!("MQTT config: {e}"))?;
+        if input.broker.port() == 0 || !crate::station_network::unicast(input.broker.ip()) {
             return Err("MQTT broker requires a unicast IP and nonzero port".into());
         }
         if input.client_id.is_empty()
@@ -73,6 +86,7 @@ impl Config {
             return Err("MQTT intervals must be 50..60000 ms".into());
         }
         Ok(Self {
+            transport: input.transport.build()?,
             broker: input.broker,
             client_id: input.client_id,
             topic: input.topic,
@@ -91,6 +105,10 @@ mod tests {
     #[test]
     fn strict_typed_startup_config() {
         assert!(Config::parse(GOOD.as_bytes()).is_ok());
+        assert!(
+            Config::parse(br#"[{"mode":"tcp"},"127.0.0.1:1883","client","x",1,true,50,50]"#)
+                .is_err()
+        );
         for (key, bad) in [
             ("broker", serde_json::json!("0.0.0.0:1883")),
             ("broker", serde_json::json!("localhost:1883")),

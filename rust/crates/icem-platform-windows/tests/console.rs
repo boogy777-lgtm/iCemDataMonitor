@@ -99,3 +99,19 @@ fn next_command_reprobes_lost_window_and_stop_is_consumed_once() -> Result<(), S
     assert!(!console.take_stop());
     Ok(())
 }
+
+#[test]
+fn startup_respects_restart_and_observes_a_delayed_manual_console() {
+    use icem_platform_windows::console::startup_visible;
+    use std::ffi::OsStr;
+    let unused = || panic!("restart and autostart must not query an inherited window");
+    assert!(!startup_visible(false, Some(OsStr::new("0")), unused));
+    assert!(startup_visible(true, Some(OsStr::new("1")), unused));
+    assert!(!startup_visible(true, None, unused));
+    assert!(!startup_visible(false, None, || None));
+    assert!(startup_visible(false, None, || Some(true)));
+    let mut startup = [false, false, true].into_iter();
+    assert!(startup_visible(false, None, || startup.next()));
+    let mut disappeared = [false].into_iter();
+    assert!(!startup_visible(false, None, || disappeared.next()));
+}
