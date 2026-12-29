@@ -1,6 +1,11 @@
 # iCem Data Monitor
 
-**[Бета для Windows x64](docs/release.md)**. Внешнему установщику нужна папка `addin` рядом с EXE. Единый EXE можно собрать на машине с iCem без повторной компиляции Rust.
+**[Установка бета-версии на Windows x64](docs/install.md)**. Для пакета
+`*-external-Setup.exe` нужны установленный iCem и папка `addin` рядом с EXE.
+В неё поместите исходные `Burservis.iCem.DataMonitor.dll` и `addin-manifest.json`
+из комплекта `turnkey-sdk-addin-7d7c840`. Установщик сверит обе контрольные суммы.
+Если этого комплекта нет, на машине с iCem SDK можно
+[собрать единый EXE](docs/release.md) без повторной компиляции Rust.
 
 Монитор станции iCem (Halliburton/Burservis): Rust Host и нативная GPUI Shell,
 независимый Rust emulator, сохранённый net48 AddIn внутри vendor iCem.exe.
@@ -39,16 +44,14 @@ Legacy .NET assemblies остаются reference/build compatibility surface;
 - Inno Setup для Windows x64, приложения Rust, обязательный оригинальный net48 AddIn,
   Burservis branding, repair/upgrade/uninstall и сохранение пользовательских данных.
 
-Приёмочные ограничения и точные Windows checkpoints: [N+1](rust/docs/NPLUS1_TRACKER.ru.md),
-[parity](rust/docs/PARITY_MATRIX.ru.md), [hardware](rust/docs/HARDWARE_ACCEPTANCE.ru.md).
-Слияние C11 допускается после полного Windows CI на exact head;
-актуальный verdict — в [PR44](https://github.com/boogy777-lgtm/iCemDataMonitor/pull/44).
-Успешный предыдущий N+1 run [40253303600](https://github.com/boogy777-lgtm/iCemDataMonitor/actions/runs/40253303600)
-не переносится автоматически на C11.
+На изолированном стенде [проверьте загрузку AddIn, показания Shell, подписку
+OPC UA со второго ПК и откат](rust/docs/BETA_STATION.ru.md). Для перехода на Rust
+предусмотрены отдельные [проверки совместимости](rust/docs/PARITY_MATRIX.ru.md)
+и [испытания с оборудованием](rust/docs/HARDWARE_ACCEPTANCE.ru.md).
 
 ## Сборка и запуск Rust
 
-Windows x64, PowerShell 7.4+, Git, rustup, MSVC C++ Build Tools и Windows SDK.
+Windows x64, PowerShell 7.6, Git, rustup, MSVC C++ Build Tools и Windows SDK.
 Toolchain закреплён в `rust/rust-toolchain.toml`: Rust **1.99.1**, Edition 2024.
 Из `rust/`:
 
@@ -89,18 +92,19 @@ release builder. Опциональный `Start-Emulator.ps1` запускае�
 cargo run --release -p icem-host-app --bin icem-host-dev -- --modbus-fixture tests/fixtures/bus-v5-minimal.bin --bind 127.0.0.1:1502 --duration-ms 10000
 ```
 
-Для сборки единого установщика нужны .NET SDK, Inno Setup 6.7.4 и **реальный iCem SDK либо проверенный SDK-built AddIn bundle**.
-Из корня репозитория:
+Для сборки внешнего установщика из исходников нужны полная история Git,
+.NET SDK 10 и Inno Setup 6.7.4. Из корня чистой рабочей копии на машине
+с [профилем ICU 26100](rust/docs/ORDINAL_PROVIDERS_2026-11-11.ru.md) выполните
 
 ```powershell
-pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
+pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.2.0 -OrdinalProvider icu-26100 -ExternalAddin
 ```
 
-Результат: `dist/rust/iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe` и SHA256.
-Все итоговые пакеты находятся в корневом `dist/`: Rust — `dist/rust/`,
-legacy MSI и доступные установщики runtime — `dist/legacy/`.
-Отсутствие обязательного AddIn/SDK — ошибка; synthetic CI DLL не заменяет release DLL.
-[Сборка Inno Setup, AddIn и запуск программ](rust/installer/README.md).
+Сценарий создаст `dist/rust/iCemDataMonitor-rust-dev-0.2.0-windows-x64-Setup.exe`
+и файл `.exe.sha256`. GitHub Actions добавляет в имя дистрибутива номер беты
+и тип комплекта. Для [сборки с включённым AddIn](rust/installer/README.md)
+нужен iCem SDK либо проверенный комплект DLL и манифеста. Прежний MSI
+собирается отдельно в `dist/legacy/`.
 
 ## Конфигурация и стенд
 

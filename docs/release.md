@@ -6,8 +6,10 @@
 
 ## Установка с внешним AddIn
 
-1. Распакуйте артефакт `windows-x64-release`. Рядом с `*-external-Setup.exe`
-   создайте каталог `addin`.
+1. В [GitHub Releases](https://github.com/boogy777-lgtm/iCemDataMonitor/releases)
+   выберите `rust-v0.2.0-beta.2`, скачайте `*-external-Setup.exe` и одноимённый
+   файл с суффиксом `.sha256`. Эти же файлы есть в артефакте Actions
+   `windows-x64-release`. После сверки SHA-256 создайте рядом с EXE каталог `addin`.
 2. Скопируйте в него `Burservis.iCem.DataMonitor.dll` и `addin-manifest.json`
    из сохранённого комплекта `artifacts/turnkey-sdk-addin-7d7c840`.
    [Контрольные суммы](../rust/installer/external-addin.json) привязаны к
@@ -49,8 +51,10 @@ $sha256 = Read-Host 'SHA-256 из журнала сборки'
 Изменение [номера беты](../.github/rust-beta.version) в `main` запускает
 [rust-windows-release](../.github/workflows/rust-windows-release.yml).
 Сценарий собирает внешний вариант с профилем `icu-26100`, проверяет архив
-и готовит **черновик** GitHub Prerelease. Публичный выпуск выполняется
-отдельно после решения об условиях распространения. Тег семейства
+и готовит **черновик** GitHub Prerelease. Для внешнего пакета `0.2.0-beta.2`
+разрешена публикация из PR #54 после успешных проверок Rust и .NET на том же
+коммите `main`. Перед публикацией проверяются состав файлов и их SHA-256.
+Остальные версии остаются черновиками до отдельного решения. Тег семейства
 `rust-vX.Y.Z-beta.N` отделён от тегов версий .NET. Номер беты входит в имя
 EXE и тег. Числовая версия Inno — `X.Y.Z`, поэтому последовательность бета-версий
 внутри одной версии контролирует GitHub, установщик их не различает.

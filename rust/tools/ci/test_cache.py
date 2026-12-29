@@ -204,6 +204,13 @@ class ContractTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.verify(scaffold=self.scaffold.replace('@IdentityFeatures', '@OtherFeatures', 1))
 
+    def test_host_da_lifecycle_cannot_be_skipped_or_pass_without_a_matching_test(self):
+        for token in ("$env:GITHUB_ACTIONS -eq 'true'", 'real_da_sidecar_owned_start_and_stop',
+                      '--ignored --exact', '$DaOutput -cnotcontains "test $DaTest ... ok"'):
+            self.assertIn(token, self.scaffold)
+            with self.subTest(token=token), self.assertRaises(ValueError):
+                self.verify(scaffold=self.scaffold.replace(token, '$false', 1))
+
     def test_independent_counterparts_cannot_be_skipped_or_reordered(self):
         name = 'Verify independent MQTT and OPC UA counterparts on Windows'
         for replacement in ('# removed counterpart gate', name + "\n        if: success() && false"):

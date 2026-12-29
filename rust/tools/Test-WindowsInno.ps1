@@ -213,10 +213,12 @@ function Test-PreviousMsi {
         }
     } finally {
         Pop-Location
+        $Failures = @()
         foreach ($Product in $Owned) {
             $Process = Start-Process msiexec.exe -ArgumentList "/x $Product /qn /norestart" -Wait -PassThru
-            if ($Process.ExitCode -ne 0) { Write-Error "MSI fixture cleanup failed for $Product" -ErrorAction Continue }
+            if ($Process.ExitCode -ne 0) { $Failures += $Product }
         }
+        if ($Failures.Count) { throw "MSI fixture cleanup failed for $Failures" }
     }
 }
 
@@ -234,6 +236,8 @@ function Test-ExternalInstaller {
     $External = New-TestInstaller '0.1.11' -ExternalAddin
     $Source = Join-Path $Output 'addin'
     $Reject = 'External AddIn verification failed'
+    Invoke-Inno $External.setup 'external-wrong-root' @($Paths[0], ('/ICEMDIR="{0}"' -f $Work)) 'Invalid iCem directory'
+    Assert-Uninstalled
     Invoke-Inno $External.setup 'external-missing' $Paths $Reject
     Assert-Uninstalled
     Copy-Item -LiteralPath $Fixture.addin -Destination $Source -Recurse

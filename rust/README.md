@@ -1,6 +1,9 @@
 # iCem Data Monitor — Rust workspace
 
-**[Бета для Windows x64](../docs/release.md)**. Внешнему установщику нужна папка `addin` рядом с EXE. Единый EXE можно собрать на машине с iCem без повторной компиляции Rust.
+**[Установка бета-версии на Windows x64](../docs/install.md)**. Для `*-external-Setup.exe`
+положите в папку `addin` рядом с EXE исходные DLL и манифест из комплекта
+`turnkey-sdk-addin-7d7c840`. [Единый EXE](../docs/release.md) можно собрать
+на машине с iCem SDK без повторной компиляции Rust.
 
 [Профили станции, сертификаты, автозапуск и восстановление после сбоя](docs/STATION_RECOVERY.ru.md)
 
@@ -57,15 +60,17 @@ Linux tests не являются Windows runtime/UI acceptance.
 
 ## Установщик Inno Setup для Windows
 
-Из корня репозитория:
+Для сборки с внешним AddIn потребуются полная история Git, .NET SDK 10 и
+Inno Setup 6.7.4. В чистой рабочей копии на машине с
+[профилем ICU 26100](docs/ORDINAL_PROVIDERS_2026-11-11.ru.md) выполните из корня репозитория
 
 ```powershell
-pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
+pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.2.0 -OrdinalProvider icu-26100 -ExternalAddin
 ```
 
-Нужны .NET SDK, Inno Setup 6.7.4 и настоящий iCem SDK либо проверенный
-комплект AddIn. Полный пакет включает оригинальный net48 AddIn. В `dist/rust/`
-появятся `*-Setup.exe` и контрольная сумма SHA-256. ZIP служит для проверки.
+В `dist/rust/` появятся `*-Setup.exe` и контрольная сумма SHA-256. ZIP служит
+для проверки и локальной сборки единого EXE. Для включения AddIn в пакет
+нужен iCem SDK либо проверенный комплект DLL и манифеста.
 [Порядок сборки](installer/README.md) и [настройка внешнего доступа](docs/STATION_RECOVERY.ru.md).
 
 Общий OPC Runtime MSI и его lifecycle tooling принадлежат `shared/opc-runtime/`,
@@ -87,8 +92,7 @@ pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
 
 Этапные E1–E24/D22/M0–M8 отчёты сохраняют факты на своих commits. Их старые
 NEXT/PARTIAL/future формулировки не определяют текущий coding backlog.
-N+1 software завершён. Слияние C11 требует полного Windows CI на exact head;
-актуальный verdict — в [PR44](https://github.com/boogy777-lgtm/iCemDataMonitor/pull/44).
-Предыдущий successful run40253303600 не является проверкой C11.
+Для проверки конкретной бета-версии на станции используйте
+[методику испытаний на двух компьютерах](docs/BETA_STATION.ru.md).
 Frozen proto/SPA/assets/source-manifest/desktop inventory не переписываются.
 Лицензия TBD; distribution terms — отдельное release решение.
