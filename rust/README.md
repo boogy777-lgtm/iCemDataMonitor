@@ -76,6 +76,40 @@ pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.2.0 -Ordi
 Общий OPC Runtime MSI и его lifecycle tooling принадлежат `shared/opc-runtime/`,
 а не application installer Rust. Эта стадия описана в [отчёте о структуре](docs/REPOSITORY_LAYOUT_REORGANIZATION_2026-11-10.ru.md).
 
+## Комплектация из закрытого выпуска AddIn
+
+Для новых сборок основной репозиторий принимает готовый пакет
+`boogy777-lgtm/iCemDataMonitor-AddIn`. Открытый снимок `shared/icem-addin`
+сохранён для исторических проверок, тестов .NET и воспроизведения старых версий.
+В закрытом репозитории создают выпуск `addin-vX.Y.Z`. В нём должны быть
+`AddIn-win-x64.zip`, `AddIn-win-x64.zip.sha256` и `addin.lock.json`.
+В ZIP допускаются ровно два файла, DLL и манифест. Библиотеки SDK остаются
+на выделенной машине. Версия AddIn не зависит от версии Host.
+
+Скачайте файлы выбранного выпуска в отдельную папку вне рабочей копии.
+Возьмите SHA-256 файла `addin.lock.json` из сводки проверенного задания выпуска
+AddIn. Не вычисляйте ожидаемую сумму по только что скачанному файлу.
+Переменные `$zip` и `$sha256` относятся к [архиву Rust](../docs/release.md).
+На доверенной Windows-машине выполните из чистой копии соответствующего коммита Rust
+
+```powershell
+$component = @{
+    AddinReleaseDirectory = 'D:\delivery\component'
+    AddinTag = 'addin-v1.0.0'
+    AddinLockSha256 = Read-Host 'SHA-256 addin.lock.json из журнала выпуска AddIn'
+}
+.\rust\tools\Complete-WindowsBeta.ps1 -Archive $zip -Sha256 $sha256 @component -VerifyOnly
+.\rust\tools\Complete-WindowsBeta.ps1 -Archive $zip -Sha256 $sha256 @component
+```
+
+Команда проверяет владельца, тег, контрольные суммы, состав архива, происхождение
+DLL, архитектуру AMD64, .NET Framework 4.8, перечень ссылок SDK и MMF layout 5.
+При смене разметки требуется согласовать писатель, декодер и проверку выпуска.
+Реальные сигналы проверяют по [методике приёмки](docs/BETA_STATION.ru.md).
+Сборка с закрытым компонентом и её журналы остаются в закрытом контуре.
+Ранее выпущенная `beta.2` принимает только свою исходную пару файлов.
+При комплектации её архива применяют отдельный сценарий закрытого репозитория.
+
 ## Документы и статус
 
 - [Текущий software status](docs/IMPLEMENTATION_STATUS.ru.md)
