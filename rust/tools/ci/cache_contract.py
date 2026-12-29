@@ -107,8 +107,18 @@ def verify(workflow, scaffold, inputs, interop):
                       '& cargo build --release --workspace --locked --offline @IdentityFeatures',
                       '& cargo test --release --workspace --locked --offline @IdentityFeatures',
                       '& cargo clippy --release --workspace --all-targets --locked --offline @IdentityFeatures -- -D warnings')
-    require(tuple(line.strip() for line in scaffold.splitlines() if line.strip().startswith('& cargo ')) == expected_cargo,
+    da_command = ('& cargo test --release --workspace --locked --offline @IdentityFeatures --bin icem-host-dev '
+                  '-- --ignored --exact $DaTest --format pretty --color never | Tee-Object -Variable DaOutput')
+    require(tuple(line.strip() for line in scaffold.splitlines() if line.strip().startswith('& cargo ')) ==
+            (*expected_cargo[:-1], da_command, expected_cargo[-1]),
             'Full Scaffold commands drift')
+    require("    if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -ne 'self-hosted') {\n"
+            "        if (-not $IsWindows -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected a hosted Windows runner' }\n"
+            "        $DaTest = 'optional_consumers::tests::real_da_sidecar_owned_start_and_stop'\n"
+            f"        {da_command}\n"
+            "        if ($LASTEXITCODE -ne 0) { throw 'Host OPC DA lifecycle failed' }\n" in scaffold
+            and 'if ($DaOutput -cnotcontains "test $DaTest ... ok") { throw ' in scaffold,
+            'Hosted Windows must run the real Host-owned sidecar test and reject an empty selection')
     for command, failure in zip(expected_cargo, ('cargo check failed', 'cargo build failed', 'cargo tests failed', 'clippy failed')):
         require(command + "\n    if ($LASTEXITCODE -ne 0) { throw '" + failure + "' }\n" in scaffold,
                 'Full Scaffold must propagate immediate failure')

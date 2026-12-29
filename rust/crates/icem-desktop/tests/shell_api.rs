@@ -36,6 +36,10 @@ fn reconnect_requires_new_protocol_get_and_ignores_old_fifo_replies() {
         protocol: Protocol::Mqtt,
         enabled: false,
     };
+    // This ACK is valid for the old session. Only invalidation may discard it.
+    let mut ack = reply.clone();
+    ack.mqtt.enabled = false;
+    assert!(ack.validate(set).is_ok());
     for failed in [Operation::Status, Operation::Console, Operation::Autostart] {
         let mut model = Model::default();
         model.apply_host(Operation::Status, Response::status(status()));
@@ -49,8 +53,10 @@ fn reconnect_requires_new_protocol_get_and_ignores_old_fifo_replies() {
         assert!(model.connected && !model.protocols.can_submit(set));
         model.apply_host(Operation::Protocols, Ok(Response::Protocols(reply.clone())));
         assert!(!model.protocols.fresh);
-        model.apply_host(Operation::Protocols, Ok(Response::Protocols(reply.clone())));
+        model.apply_host(Operation::Protocols, Ok(Response::Protocols(ack.clone())));
+        assert_eq!(model.protocols.reply.as_ref(), Some(&reply));
         assert!(!model.protocols.can_submit(set));
+        assert!(model.protocols.can_submit(Command::Get));
         model.protocols.submitted(Command::Get);
         model.apply_host(Operation::Protocols, Ok(Response::Protocols(reply.clone())));
         assert!(model.protocols.can_submit(set));
@@ -334,6 +340,49 @@ fn dashboard_status_display_uses_latest_acknowledged_host_and_retains_last_known
     model.apply_host(Operation::Status, Err("disconnected".into()));
     assert!(!model.connected);
     assert_eq!(model.host_display().zones[2].age_ms, "99");
+}
+
+#[test]
+fn failed_startup_plan_save_keeps_the_running_protocol_visible_and_controllable() {
+    use icem_desktop::protocol_view::{CONTROLS, display};
+    use icem_web::protocol_control::{Command, Protocol, Reply, Status};
+    let mut model = Model::default();
+    model.apply_host(Operation::Status, Response::status(status()));
+    let off = Status {
+        configured: true,
+        enabled: false,
+        running: false,
+        error: String::new(),
+    };
+    let mut reply = Reply {
+        ok: true,
+        mqtt: off.clone(),
+        opcua: off.clone(),
+        opcda: off,
+    };
+    model.protocols.submitted(Command::Get);
+    model.apply_host(Operation::Protocols, Ok(Response::Protocols(reply.clone())));
+    let enable = Command::Set {
+        protocol: Protocol::OpcDa,
+        enabled: true,
+    };
+    assert!(model.protocols.can_submit(enable));
+    model.protocols.submitted(enable);
+    reply.ok = false;
+    reply.opcda.enabled = true;
+    reply.opcda.running = true;
+    reply.opcda.error = "Runtime changed, startup plan not saved: conflict".into();
+    model.apply_host(Operation::Protocols, Ok(Response::Protocols(reply)));
+    assert_eq!(model.host_display().opc_da, "работает");
+    let control = display(
+        CONTROLS[2],
+        model.protocols.state(Protocol::OpcDa),
+        model.connected && model.protocols.fresh,
+        model.protocols.mutation.is_some(),
+    );
+    assert!(control.on && control.actionable);
+    assert!(control.detail.contains("startup plan not saved"));
+    assert!(!model.protocols.note.is_empty());
 }
 
 #[test]

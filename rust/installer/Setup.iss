@@ -5,8 +5,12 @@
   #define StationDir "{app}\StationData"
   #define DaProgId "iCem." + FixtureId
   #define DaClassId "{" + Copy(FixtureId, 1, 8) + "-" + Copy(FixtureId, 9, 4) + "-" + Copy(FixtureId, 13, 4) + "-" + Copy(FixtureId, 17, 4) + "-" + Copy(FixtureId, 21, 12) + "}"
+  #define LegacyUpgradeCode "{10000001" + Copy(DaClassId, 10, 29)
+  #define RustUpgradeCode "{10000002" + Copy(DaClassId, 10, 29)
 #else
   #define ProductId "Burservis.iCemDataMonitor.Rust"
+  #define LegacyUpgradeCode "{34A0FD7C-EBD5-4E28-BA96-AE6575896F32}"
+  #define RustUpgradeCode "{7DDC9268-182F-432C-AD9A-E61BBC967F1A}"
   ; Test-WindowsInno checks these against icem-opc-da-codec.
   #define DaProgId "iCem.Rust.ReadOnlyDA.1"
   #define DaClassId "{C69B6B01-878C-4927-8CC0-C6BA26C4B71A}"
@@ -49,8 +53,12 @@ en.AddInHint=Setup installs the AddIn in Bin\Modules inside this folder.
 ru.AddInHint=Установщик поместит модуль AddIn в подпапку Bin\Modules.
 en.StartHost=Start Host when the current user signs in
 ru.StartHost=Запускать Host при входе текущего пользователя
-en.PreviousMsi=Remove the previous Data Monitor MSI through Installed apps before installing this version.
-ru.PreviousMsi=Сначала удалите предыдущий MSI-пакет Data Monitor в разделе «Установленные приложения».
+en.PreviousMsi=An earlier Data Monitor MSI is registered. Back up station data and close iCem and Data Monitor. To remove the previous version, run each command below as administrator and restart Setup.
+ru.PreviousMsi=Обнаружена прежняя версия Data Monitor (MSI). Сохраните копию данных станции и закройте iCem и Data Monitor. Для удаления прежней версии выполните каждую команду от имени администратора и снова запустите установщик.
+en.MsiError=Cannot check previous Data Monitor installations. Windows Installer error %1.
+ru.MsiError=Не удалось проверить предыдущие установки Data Monitor. Код ошибки Windows Installer %1.
+en.BadIcemDir=Select the iCem installation folder containing Bin\iCem.exe and Bin\Halliburton.iCem.dll.
+ru.BadIcemDir=Укажите папку установленной программы iCem, в которой есть файлы Bin\iCem.exe и Bin\Halliburton.iCem.dll.
 en.Conflict=An existing AddIn or program file is not owned by this installation. Check the selected folders.
 ru.Conflict=В выбранных папках уже есть файлы другой установки. Проверьте путь к программе и модулю AddIn.
 en.Move=To move the application or AddIn, uninstall the current version first.
@@ -200,10 +208,56 @@ begin
 end;
 #endif
 
-function PreviousMsi: Boolean;
+// Query by UpgradeCode even when the previous MSI is hidden from Installed apps.
+function MsiEnumRelatedProducts(UpgradeCode: String; Reserved, Index: Cardinal;
+  ProductCode: String): Cardinal;
+  external 'MsiEnumRelatedProductsW@msi.dll stdcall setuponly';
+
+function ListMsiProducts(const UpgradeCode: String; var Commands: String): Cardinal;
+var
+  Index: Cardinal;
+  ProductCode: String;
 begin
-  Result := IsMsiProductInstalled('{34A0FD7C-EBD5-4E28-BA96-AE6575896F32}', 0) or
-            IsMsiProductInstalled('{7DDC9268-182F-432C-AD9A-E61BBC967F1A}', 0);
+  Index := 0;
+  repeat
+    // Windows Installer returns 38 UTF-16 characters followed by a terminator.
+    SetLength(ProductCode, 39);
+    Result := MsiEnumRelatedProducts(Uppercase(UpgradeCode), 0, Index, ProductCode);
+    if Result = 259 then begin  // ERROR_NO_MORE_ITEMS
+      Result := 0;
+      exit;
+    end;
+    if Result <> 0 then exit;
+    Commands := Commands + #13#10 + 'msiexec.exe /x ' + Copy(ProductCode, 1, 38);
+    Index := Index + 1;
+  until False;
+end;
+
+function CheckPreviousMsi: String;
+var
+  Commands: String;
+  Status: Cardinal;
+begin
+  Commands := '';
+  Status := ListMsiProducts('{#LegacyUpgradeCode}', Commands);
+  if Status = 0 then Status := ListMsiProducts('{#RustUpgradeCode}', Commands);
+  if Status <> 0 then
+    Result := FmtMessage(CustomMessage('MsiError'), [IntToStr(Status)])
+  else if Commands <> '' then
+    Result := CustomMessage('PreviousMsi') + Commands
+  else
+    Result := '';
+  if Result <> '' then Log(Result);
+end;
+
+function ValidIcemDir: Boolean;
+var
+  Bin: String;
+  Size: Int64;
+begin
+  Bin := AddBackslash(GetIcemDir('')) + 'Bin\';
+  Result := FileSize64(Bin + 'iCem.exe', Size) and (Size > 0) and
+            FileSize64(Bin + 'Halliburton.iCem.dll', Size) and (Size > 0);
 end;
 
 #ifdef ExternalAddin
@@ -242,15 +296,19 @@ var
   Current, SavedApp, SavedVendor, App: String;
   InstalledVersion, IncomingVersion: Int64;
 begin
-  Result := '';
+  Result := CheckPreviousMsi;
+  if Result <> '' then exit;
+  if not ValidIcemDir then begin
+    Result := CustomMessage('BadIcemDir');
+    Log('Invalid iCem directory: ' + GetIcemDir('') + '. ' + Result);
+    exit;
+  end;
   App := RemoveBackslashUnlessRoot(WizardDirValue);
   DaAvailable := CanMapDa(DaProgKey, '\CLSID', '{#DaClassId}') and
                  CanMapDa(DaClassKey, '\ProgID', '{#DaProgId}');
   if not DaAvailable then
     Log('OPC DA identity conflict. Keeping existing registry entries.');
-  if PreviousMsi then begin
-    Result := CustomMessage('PreviousMsi');
-  end else if RegKeyExists(HKLM64, UninstallKey) then begin
+  if RegKeyExists(HKLM64, UninstallKey) then begin
     SavedApp := GetPreviousData('AppDir', '');
     SavedVendor := GetPreviousData('ICEMDIR', '');
     if not RegQueryStringValue(HKLM64, UninstallKey, 'DisplayVersion', Current) or

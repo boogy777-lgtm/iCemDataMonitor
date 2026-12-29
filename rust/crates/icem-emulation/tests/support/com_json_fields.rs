@@ -432,22 +432,20 @@ pub fn cases() -> Result<Vec<Case>> {
     assert_eq!(cases.len(), 159, "all raw scopes must reach every consumer");
     Ok(cases)
 }
+#[path = "temp_root.rs"]
+mod temp_root;
+
 pub struct Stage {
     pub root: PathBuf,
     pub input: PathBuf,
 }
 impl Stage {
     pub fn new() -> Result<Self> {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "icem-com-json-fields-{}-{nonce}",
-            std::process::id()
-        ));
+        let root = temp_root::create("icem-com-json-fields")?;
         let input = root.join("input");
-        std::fs::create_dir_all(&input)?;
-        Ok(Self { root, input })
+        let stage = Self { root, input };
+        std::fs::create_dir(&stage.input)?;
+        Ok(stage)
     }
     pub fn write(&self, case: &Case) -> Result<PathBuf> {
         let path = self.input.join(&case.label);

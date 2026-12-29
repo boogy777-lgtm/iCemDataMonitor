@@ -1,35 +1,51 @@
 # Windows x64 installer for Rust
 
-Rust ships a native Inno Setup executable and its SHA-256 file. The integrated package
-contains Host, Shell, the independent emulator, the OPC DA sidecar, catalogs,
-launchers and the original .NET Framework 4.8 AddIn. It remains a development
-candidate. The legacy .NET MSI and separate OPC Runtime have their own builders.
+The [Windows beta](../../docs/install.md) ships as an Inno Setup executable
+and its SHA-256 file. The external installer includes Host, Shell, the
+independent emulator, the OPC DA sidecar, catalogs and launchers. It requires
+the original .NET Framework 4.8 AddIn at installation and repair time.
+The integrated installer embeds the AddIn. The legacy .NET MSI and separate
+OPC Runtime have their own builders.
 
 ## Build from the repository root
 
 Use Windows x64, Git, PowerShell 7.6 on .NET 10 first on PATH, MSVC with the
 Windows SDK, .NET SDK 10, rustup with the pinned Rust toolchain, Inno Setup
-6.7.4 and the real iCem SDK or a verified AddIn bundle. Use `-CompilerPath`
+6.7.4 and a clean Git checkout with full history. Use `-CompilerPath`
 for a nonstandard ISCC.exe location. In GitHub Actions the resolver can extract
 a private compiler into RUNNER_TEMP after verifying the pinned download hash.
 
+To build the external installer on a matching [ICU 26100 host](../docs/ORDINAL_PROVIDERS_2026-11-11.ru.md),
+run the following command. This step does not require the iCem SDK.
+
 ```powershell
-pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0
+pwsh -NoProfile -File .\rust\tools\Build-WindowsRelease.ps1 -Version 0.2.0 -OrdinalProvider icu-26100 -ExternalAddin
 ```
 
-The example creates `dist/rust/iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe`
-and `.exe.sha256`. The checked ZIP and its checksum are intermediate files.
-Relative output directories resolve against the repository root. Existing outputs
-are never replaced. The build requires a clean checkout.
+The example creates `dist/rust/iCemDataMonitor-rust-dev-0.2.0-windows-x64-Setup.exe`
+and `.exe.sha256`. GitHub Actions adds the beta number and package type
+to the delivery filename. The ZIP and its checksum support validation and
+[offline integration](../../docs/release.md) on an SDK machine. Relative output
+paths resolve against the repository root. Use separate output directories
+for different packages of the same version. Existing files are never replaced.
 
 ## Installation and maintenance
 
-Run Setup as administrator and select the iCem folder that contains Bin.
-For unattended installation use the following command.
+For the external beta, put `Burservis.iCem.DataMonitor.dll` and
+`addin-manifest.json` from `turnkey-sdk-addin-7d7c840` in an `addin` folder next
+to Setup. Both files must match the [approved hashes](external-addin.json).
+Keep the original pair for repairs. Run Setup as administrator and select the
+iCem installation root containing nonempty `Bin\iCem.exe` and
+`Bin\Halliburton.iCem.dll` files. For an unattended installation of the
+external beta, see the [PowerShell example](../../docs/install.md#установка-без-мастера).
 
-```powershell
-.\iCemDataMonitor-rust-dev-0.1.0-windows-x64-Setup.exe /VERYSILENT /NORESTART /ICEMDIR="C:\Program Files\Halliburton\iCem"
-```
+Setup blocks either registered Data Monitor MSI family and any existing
+unowned AddIn. A legacy MSI may be hidden in Installed apps. Back up the
+station, close iCem and the monitor, and copy the `msiexec.exe /x {ProductCode}`
+commands shown by Setup. Exit Setup, run each command in an elevated
+`cmd.exe` and wait for removal to complete before restarting Setup.
+Setup never runs these commands automatically. Earlier MSI installers cannot
+detect the Inno installation. Do not install them over it.
 
 | Resource | Location and ownership |
 |---|---|
@@ -57,17 +73,16 @@ for clients of the running server. It skips an existing foreign identity and
 logs the conflict. It does not configure COM autoactivation, OPCEnum or DCOM.
 The original ProgID remains compatible with existing clients.
 
-Setup blocks both registered Data Monitor MSI families and an existing unowned
-AddIn. Back up station data and remove any previous MSI through Installed apps
-before switching. Earlier MSI installers cannot detect this new Inno identity.
-Do not install them over an Inno installation. Close iCem and the monitor before
-upgrading. Re-run the same version to repair program files. Later versions reuse
-the saved paths and selected tasks. Downgrades are rejected. Uninstall
-first to change destinations. Remove via Installed apps.
+Close iCem and the monitor before upgrading. Re-run the same installer to
+repair program files. Later versions reuse saved paths and selected tasks.
+Setup rejects lower numeric versions. All beta builds of 0.2.0 share the same
+numeric version, so verify the filename and SHA-256 before running Setup.
+To change destinations, uninstall the Inno package via Installed apps first.
 
 ## AddIn is mandatory
 
-The builder first compiles the unchanged
+For an integrated build, omit `-ExternalAddin`. Unless `-AddinDirectory` is
+provided, the builder compiles the unchanged
 `shared/icem-addin/src/Burservis.iCem.DataMonitor.csproj` as Release x64,
 .NET Framework 4.8, using its original vendor reference paths under
 `C:\Program Files\Halliburton\iCem\Bin`. Every SDK reference must exist; absence
@@ -80,7 +95,7 @@ An SDK machine can prepare a bundle separately:
 
 ```powershell
 .\shared\icem-addin\tools\Build-LegacyAddin.ps1 -OutputDirectory D:\Builds\net48-addin
-.\rust\tools\Build-WindowsRelease.ps1 -Version 0.1.0 -AddinDirectory D:\Builds\net48-addin
+.\rust\tools\Build-WindowsRelease.ps1 -Version 0.2.0 -OrdinalProvider icu-26100 -AddinDirectory D:\Builds\net48-addin -OutputDirectory dist/rust/integrated-0.2.0
 ```
 
 The directory contains exactly `Burservis.iCem.DataMonitor.dll` and
@@ -101,7 +116,8 @@ rechecks ZIP, extracted file sizes and hashes, inventory, architecture and
 AddIn inputs before generating the Inno file list. Only the AddIn DLL leaves
 the application directory. Inno writes an uninstall log for its own entries.
 
-`release-manifest.json` schema 2 records source commit, compiler, release/static
+`release-manifest.json` (schema 2 for integrated builds, 3 for external builds)
+records source commit, compiler, release/static
 CRT target, the explicitly selected `ordinal_identity_provider` and all payload
 SHA256/size values. Unmarked older schema-2 archives remain readable without
 guessing their provider. `Build-WindowsRelease.ps1 -OrdinalProvider icu-19045`
@@ -124,12 +140,10 @@ and runs executable and browser checks on the real extracted ZIP.
 
 ## GitHub builds and external AddIn
 
-See the [beta runbook](../../docs/release.md). With no SDK inputs, a beta
-uses a schema-3 archive with the approved external AddIn hashes. The setup
-requires the original DLL and manifest in an adjacent `addin` directory,
-including during repair. The final installer verifies both files during copying.
-The build compares current project inputs with the recorded Git revision and
-requires full history. Local full builds still use schema 2 with an embedded
-AddIn. GitHub allows embedded builds only from private main via an
+The [release workflow](../../.github/workflows/rust-windows-release.yml)
+compares external AddIn inputs with their recorded Git revision. Setup checks
+both external files before, during and after copying. Exit code 10 indicates
+that the installed pair failed final validation. GitHub Actions permits
+integrated builds only on the main branch of a private repository with an
 `icem-sdk` Windows x64 runner or a verified manual `rust-addin-build` run.
-Only an explicit beta version change on main requests an automatic draft.
+See the [beta runbook](../../docs/release.md) for versioning and publication.

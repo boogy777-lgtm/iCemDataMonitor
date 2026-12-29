@@ -26,7 +26,7 @@ jobs:
           ./tools/Test-BetaVersion.ps1
           ./tools/Test-BetaCompletion.ps1
       - name: Native Inno Setup install, repair, upgrade, downgrade rejection and uninstall
-        run: ./tools/Test-WindowsInno.ps1
+        run: ./tools/Test-WindowsInno.ps1 -CheckMsiCompatibility:$${{ inputs.check_msi_compatibility != false || github.workflow == 'rust-installer-contracts' }}
       - name: Full payload, AddIn provenance and native MSI ownership contracts
         run: ./tools/Test-WindowsPackaging.ps1
       - name: Historical MSI launcher compatibility
