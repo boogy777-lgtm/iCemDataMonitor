@@ -1,7 +1,7 @@
 #requires -Version 7.4
 # Compile and exercise real Inno installers with synthetic, non-release payloads only.
 [CmdletBinding()]
-param([string] $CompilerPath, [switch] $AllowMachineChanges)
+param([string] $CompilerPath, [switch] $AllowMachineChanges, [switch] $CheckMsiCompatibility)
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 if (-not $IsWindows -or -not [Environment]::Is64BitProcess -or
@@ -18,6 +18,8 @@ $Output = Join-Path $Work 'out'
 $Logs = Join-Path $Root 'artifacts/inno'
 $App = Join-Path $Work "installed $([char]0x0442) files"
 $Icem = Join-Path $Work 'iCem target'
+$VendorExe = Join-Path $Icem 'Bin/iCem.exe'
+$VendorDll = Join-Path $Icem 'Bin/Halliburton.iCem.dll'
 $Modules = Join-Path $Icem 'Bin/Modules'
 $AddinName = 'Burservis.iCem.DataMonitor.dll'
 $Addin = Join-Path $Modules $AddinName
@@ -30,6 +32,12 @@ $Registration = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\iCemT
 # Verify the release constants, but create and inspect only the synthetic pair.
 $Codec = [IO.File]::ReadAllText((Join-Path $Root 'crates/icem-opc-da-codec/src/lib.rs'))
 $Inno = [IO.File]::ReadAllText((Join-Path $Root 'installer/Setup.iss'))
+$Legacy = [xml](Get-Content -Raw -LiteralPath (Join-Path $Root '../dotnet/installer/Product.wxs'))
+$Rust = Get-Content -Raw -LiteralPath (Join-Path $Root 'installer/windows-installer.json') | ConvertFrom-Json
+if (-not $Inno.Contains('#define LegacyUpgradeCode "' + $Legacy.Wix.Package.UpgradeCode + '"') -or
+    -not $Inno.Contains('#define RustUpgradeCode "{' + $Rust.upgrade_code + '}"')) {
+    throw 'Inno previous MSI detection differs from the two installer families'
+}
 foreach ($Entry in @{ PROG_ID = 'DaProgId'; CLSID = 'DaClassId' }.GetEnumerator()) {
     if ($Codec -cnotmatch ('pub const ' + $Entry.Key + ': &str = "([^"]+)";') -or
         -not $Inno.Contains(('#define {0} "{1}"' -f $Entry.Value, $Matches[1]))) {
@@ -151,10 +159,64 @@ function Assert-Uninstalled {
     Assert-Unchanged $LegacyNetworkFile 'unmanaged settings'
     Assert-Unchanged $Config 'operator configuration'
     Assert-Unchanged $Foreign 'other module'
+    Assert-Unchanged $VendorExe 'vendor executable'
+    Assert-Unchanged $VendorDll 'vendor library'
     if ((Test-Path -LiteralPath $Registration) -or (Test-Path -LiteralPath $Addin) -or
         @(Get-ChildItem -LiteralPath $App -File -Force -Recurse).Count -ne 2 -or
         @(Get-ChildItem -LiteralPath $Modules -File -Force -Recurse).Count -ne 1) {
         throw 'Uninstall left installer-owned files or registration'
+    }
+}
+
+function Test-PreviousMsi {
+    # Each hidden MSI owns one registry marker. Never use a production UpgradeCode or install the legacy payload.
+    $Owned = [Collections.Generic.List[string]]::new()
+    Push-Location (Join-Path $Fixture.repo 'shared/installer')
+    try {
+        & dotnet tool restore --tool-manifest .config/dotnet-tools.json | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw 'Pinned WiX tool restore failed' }
+        foreach ($Family in 1, 2) {
+            $Upgrade = ('{1000000' + $Family + $Clsid.Substring(9)).ToUpperInvariant()
+            $Code = [guid]::NewGuid().ToString('B').ToUpperInvariant()
+            $Source = Join-Path $Work "hidden-$Family.wxs"
+            $Msi = Join-Path $Work "hidden-$Family.msi"
+            @"
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="iCem Inno test $Id $Family" Manufacturer="Test only" Version="1.0.0"
+           ProductCode="$Code" UpgradeCode="$Upgrade" Scope="perMachine">
+    <Property Id="ARPSYSTEMCOMPONENT" Value="1" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Component Id="Marker" Guid="$([guid]::NewGuid())">
+        <RegistryValue Root="HKLM" Key="Software\iCemTest.$Id.$Family" Name="Owner"
+                       Value="$Code" Type="string" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+    <Feature Id="Main" Level="1"><ComponentRef Id="Marker" /></Feature>
+  </Package>
+</Wix>
+"@ | Set-Content -LiteralPath $Source -Encoding utf8
+            & dotnet tool run wix -- build $Source -arch x64 -o $Msi | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "Cannot create hidden MSI fixture $Family" }
+            $Process = Start-Process msiexec.exe -ArgumentList "/i ""$Msi"" /qn /norestart" -Wait -PassThru
+            if ($Process.ExitCode -ne 0) { throw "Cannot install hidden MSI fixture $Family, exit $($Process.ExitCode)" }
+            $Owned.Add($Code)
+            Invoke-Inno $First.setup "reject-msi-$Family" $Paths "msiexec.exe /x $Code"
+            Assert-NoInstallation
+            $Log = Join-Path $Logs "$Id-reject-msi-$Family.log"
+            foreach ($Product in $Owned) {
+                $Key = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\$Product"
+                if ((Get-ItemPropertyValue -LiteralPath $Key -Name SystemComponent) -ne 1 -or
+                    -not (Select-String -LiteralPath $Log -SimpleMatch "msiexec.exe /x $Product" -Quiet)) {
+                    throw "Hidden MSI missing or not reported by ProductCode $Product"
+                }
+            }
+        }
+    } finally {
+        Pop-Location
+        foreach ($Product in $Owned) {
+            $Process = Start-Process msiexec.exe -ArgumentList "/x $Product /qn /norestart" -Wait -PassThru
+            if ($Process.ExitCode -ne 0) { Write-Error "MSI fixture cleanup failed for $Product" -ErrorAction Continue }
+        }
     }
 }
 
@@ -206,6 +268,18 @@ try {
     $Next = New-TestInstaller '0.1.10'
     $Paths = @(('/DIR="{0}"' -f $App), ('/ICEMDIR="{0}"' -f $Icem))
     [IO.File]::WriteAllText($Foreign, 'other module')
+    Invoke-Inno $First.setup 'reject-wrong-root' @($Paths[0], ('/ICEMDIR="{0}"' -f $Work)) 'Invalid iCem directory'
+    Assert-NoInstallation
+    if (Test-Path -LiteralPath (Join-Path $Work 'Bin')) { throw 'Setup created an invalid vendor path' }
+    [IO.File]::WriteAllText($VendorExe, 'vendor executable')
+    Invoke-Inno $First.setup 'reject-missing-library' $Paths 'Invalid iCem directory'
+    Assert-NoInstallation
+    [IO.File]::WriteAllText($VendorDll, 'vendor library')
+    [IO.File]::WriteAllText($VendorExe, '')
+    Invoke-Inno $First.setup 'reject-empty-executable' $Paths 'Invalid iCem directory'
+    Assert-NoInstallation
+    [IO.File]::WriteAllText($VendorExe, 'vendor executable')
+    if ($CheckMsiCompatibility) { Test-PreviousMsi }
     [IO.File]::WriteAllText($Addin, 'pre-existing module')
     Invoke-Inno $First.setup 'reject-conflict' $Paths 'Existing AddIn'
     Assert-NoInstallation
