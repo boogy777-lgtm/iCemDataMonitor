@@ -1,10 +1,13 @@
 #requires -Version 7.6
 # Obtain the expected SHA-256 from the trusted build, separately from the input ZIP.
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Local')]
 param(
     [Parameter(Mandatory)] [string] $Archive,
     [Parameter(Mandatory)] [ValidatePattern('\A[0-9a-fA-F]{64}\z')] [string] $Sha256,
-    [string] $AddinDirectory,
+    [Parameter(ParameterSetName = 'Local')] [string] $AddinDirectory,
+    [Parameter(Mandatory, ParameterSetName = 'Release')] [string] $AddinReleaseDirectory,
+    [Parameter(Mandatory, ParameterSetName = 'Release')] [string] $AddinTag,
+    [Parameter(Mandatory, ParameterSetName = 'Release')] [string] $AddinLockSha256,
     [string] $CompilerPath,
     [string] $OutputDirectory,
     [switch] $VerifyOnly
@@ -46,6 +49,12 @@ try {
     if (-not $OutputDirectory) { $OutputDirectory = "dist/rust/integrated-$Version" }
     $Target = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($OutputDirectory, $RepositoryRoot))
     if (Test-Path -LiteralPath $Target) { throw "Output already exists: $Target" }
+    $ReleasePin = $null
+    if ($PSCmdlet.ParameterSetName -eq 'Release') {
+        $AddinDirectory = Join-Path $Work 'component'
+        $ReleasePin = & (Join-Path $PSScriptRoot 'Expand-AddinRelease.ps1') -Directory $AddinReleaseDirectory `
+            -Tag $AddinTag -LockSha256 $AddinLockSha256 -Destination $AddinDirectory
+    }
     if ($VerifyOnly) { return $Manifest }
 
     if (-not $IsWindows -or -not [Environment]::Is64BitOperatingSystem) { throw 'Complete the installer on Windows x64' }
@@ -63,8 +72,8 @@ try {
         OutputDirectory = $Stage; Version = $Version; Commit = $Commit
         Compiler = $Manifest.compiler; OrdinalProvider = $Manifest.ordinal_identity_provider
     }
-    $Full = New-WindowsArchive @Params
-    $Setup = & (Join-Path $PSScriptRoot 'Build-WindowsInno.ps1') -Archive $Full.archive -OutputDirectory $Stage -CompilerPath $CompilerPath
+    $Full = New-WindowsArchive @Params -ReleasePin $ReleasePin
+    $Setup = & (Join-Path $PSScriptRoot 'Build-WindowsInno.ps1') -Archive $Full.archive -OutputDirectory $Stage -CompilerPath $CompilerPath -ReleasePin $ReleasePin
     & (Join-Path $PSScriptRoot 'Test-WindowsRelease.ps1') -Archive $Full.archive
     [IO.Directory]::Move($Stage, $Target)
     $Stage = $null

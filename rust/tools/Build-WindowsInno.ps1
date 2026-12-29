@@ -5,6 +5,7 @@ param(
     [string] $OutputDirectory,
     [string] $CompilerPath,
     [switch] $ExternalAddin,
+    [Parameter(ParameterSetName = 'Release')] $ReleasePin,
     [Parameter(Mandatory, ParameterSetName = 'Contract')] [string] $FixtureRoot,
     [Parameter(Mandatory, ParameterSetName = 'Contract')] [ValidatePattern('^[0-9a-f]{32}$')] [string] $FixtureId
 )
@@ -49,7 +50,7 @@ try {
             throw 'Invalid external AddIn pin for Inno Setup'
         }
     } else {
-        $null = Test-LegacyAddinBundle (Join-Path $Payload $Plan.addin_directory) $SourceRoot
+        Assert-WindowsAddin (Join-Path $Payload $Plan.addin_directory) $SourceRoot $ReleasePin
         $Expected += @($Dll, 'addin/addin-manifest.json')
     }
     foreach ($Folder in $Plan.directories) {
