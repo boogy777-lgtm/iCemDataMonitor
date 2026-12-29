@@ -15,6 +15,25 @@ fn line(template: &Template) -> String {
     )
 }
 #[test]
+fn overlapping_stages_isolate_the_same_catalog_case() -> Result {
+    let first = fixtures::Stage::new()?;
+    let second = fixtures::Stage::new()?;
+    let case = fixtures::cases()?.remove(0);
+    let a = first.write(&case)?;
+    let b = second.write(&case)?;
+    assert_ne!(a, b);
+    fixtures::write(&a, "variable_registry.json", "invalid")?;
+    assert_eq!(
+        std::fs::read_to_string(b.join("variable_registry.json"))?,
+        case.registry
+    );
+    drop(first);
+    assert!(!a.exists());
+    assert_eq!(load_catalog(&b).templates, vec![case.expected]);
+    Ok(())
+}
+
+#[test]
 fn raw_fields_preserve_assignment_order_and_full_snapshots() -> Result {
     let stage = fixtures::Stage::new()?;
     for case in fixtures::cases()? {

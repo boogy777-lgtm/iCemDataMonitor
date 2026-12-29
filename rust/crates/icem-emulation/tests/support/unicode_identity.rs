@@ -28,16 +28,13 @@ pub fn profile(name: &str, query: &str) -> Value {
 pub fn vector(names: &[&str]) -> Value {
     json!({"serviceVectors":[{"svNumber":SV,"name":"identity-vector","signals":names.iter().enumerate().map(|(i,name)|json!({"byteOffset":4+i*4,"size":4,"valueType":"FF","name":name})).collect::<Vec<_>>()}]})
 }
+#[path = "temp_root.rs"]
+mod temp_root;
+
 pub struct Stage(pub PathBuf);
 impl Stage {
     pub fn new() -> Result<Self> {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
-        let path =
-            std::env::temp_dir().join(format!("icem-unicode-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&path)?;
-        Ok(Self(path))
+        Ok(Self(temp_root::create("icem-unicode")?))
     }
     pub fn directory(&self, name: &str) -> Result<PathBuf> {
         let path = self.0.join(name);

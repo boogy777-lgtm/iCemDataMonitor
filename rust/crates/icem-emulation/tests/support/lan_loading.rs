@@ -104,18 +104,17 @@ pub fn cases() -> Vec<Case> {
     cases.push(c);
     cases
 }
+#[path = "temp_root.rs"]
+mod temp_root;
+
 pub struct Stage {
     pub root: PathBuf,
 }
 impl Stage {
     pub fn new() -> Result<Self> {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos();
-        let root =
-            std::env::temp_dir().join(format!("icem-lan-loading-{}-{nonce}", std::process::id()));
-        std::fs::create_dir_all(&root)?;
-        Ok(Self { root })
+        Ok(Self {
+            root: temp_root::create("icem-lan-loading")?,
+        })
     }
     pub fn write(&self, case: &Case) -> Result<PathBuf> {
         let path = self.root.join(&case.label);
