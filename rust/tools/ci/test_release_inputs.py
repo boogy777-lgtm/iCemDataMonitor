@@ -37,3 +37,25 @@ class ReleaseInputsTests(unittest.TestCase):
         runtime = (workflows / 'opc-runtime-acceptance.yml').read_text(encoding='utf-8')
         self.assertIn('needs: require-private-ci\n    if: github.event.repository.private == true', runtime)
         self.assertIn('Test-SharedOpcRuntimeSafety.ps1', runtime)
+
+    def test_only_the_approved_external_beta_can_leave_draft(self):
+        workflow = (REPO / '.github/workflows/rust-windows-release.yml').read_text(encoding='utf-8')
+        draft, promotion = workflow.split('\n  publish-approved-beta:\n')
+        self.assertIn('--draft --prerelease', draft)
+        self.assertNotIn('--method PATCH', draft)
+        guard, steps = promotion.split('    steps:\n', 1)
+        for condition in ("needs: [windows-x64, draft-release]", "github.event_name == 'push'",
+                          "github.ref == 'refs/heads/main'", "github.repository == 'boogy777-lgtm/iCemDataMonitor'",
+                          "github.event.before == 'b5860519788aebc114185c551a864f2b572535cc'",
+                          "needs.windows-x64.outputs.version == '0.2.0-beta.2'",
+                          "needs.windows-x64.outputs.package == 'external'"):
+            self.assertIn(condition, guard)
+        checks, result = steps.split('gh api --method PATCH')
+        for assertion in ('ci.yml legacy-ci.yml', '.head_sha == $sha', 'success) break',
+                          'tag=rust-v0.2.0-beta.2', '.target_commitish == $sha',
+                          '(.assets | length) == 2', '.digest == $digest', '.digest == $sum',
+                          '.draft and .prerelease', 'matching-refs/tags/'):
+            self.assertIn(assertion, checks)
+        self.assertIn('-F draft=false -F prerelease=true -f make_latest=false', result)
+        self.assertIn('git merge-base --is-ancestor "$sha" "$GITHUB_SHA"', result)
+        self.assertIn('git push --force-with-lease="refs/heads/$branch:$sha"', result)

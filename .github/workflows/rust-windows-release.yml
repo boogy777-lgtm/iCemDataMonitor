@@ -236,7 +236,7 @@ jobs:
           if ([IO.File]::ReadAllText($SetupChecksum).TrimEnd() -cne "$Hash  $Name") { throw 'Downloaded Inno Setup checksum mismatch' }
           if ($Hash -cne $env:SETUP_SHA256) { throw 'Downloaded Setup differs from build job' }
           $Bundle = if ($env:PACKAGE -eq 'external') {
-            'Требуется папка addin рядом с EXE. Поместите в неё оригинальные Burservis.iCem.DataMonitor.dll и addin-manifest.json из проверенной сборки. Установщик сверит обе контрольные суммы. DLL и SDK в EXE не входят.'
+            'Рядом с EXE нужна папка `addin` с файлами `Burservis.iCem.DataMonitor.dll` и `addin-manifest.json` из комплекта `turnkey-sdk-addin-7d7c840`. Сохраните оба файла для восстановления. Установщик сверяет обе контрольные суммы. DLL и SDK в EXE не входят.'
           } else {
             'Включён проверенный AddIn .NET Framework 4.8. Библиотеки SDK не распространяются.'
           }
@@ -245,11 +245,96 @@ jobs:
 
           $Bundle
 
-          Сохраните данные станции и удалите предыдущий MSI перед установкой. При первом запуске включён только OPC UA, порт 4840, Anonymous/None. В доступной сети клиенты могут читать и временно менять значения. Применяйте в изолированной сети стенда. Общий OPC Runtime MSI не устанавливается.
+          Сохраните данные станции и закройте iCem. При обнаружении прежнего MSI установщик покажет команду удаления для каждого продукта, включая скрытые пакеты. Автоматического удаления нет. Выберите папку iCem, в которой есть Bin\iCem.exe и Bin\Halliburton.iCem.dll.
 
-          Испытания на реальном iCem, со второго ПК и с оператором требуют отдельного протокола.
-          [Порядок установки](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/release.md) · [Сборка](https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID)
+          На новой станции включён только OPC UA, порт 4840, Anonymous/None. В доступной сети клиенты могут читать и временно менять значения. Применяйте в изолированной сети стенда. Общий OPC Runtime MSI не устанавливается.
+
+          Приёмка с реальным iCem, вторым ПК и оператором остаётся открытой.
+          [Проверка на двух ПК](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/rust/docs/BETA_STATION.ru.md) · [Инструкция](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/install.md)
+          [Состав поставки](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/release.md) · [Сборка](https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID)
           SHA-256 $Hash
           "@
           & gh release create "rust-v$env:RELEASE_VERSION" $Setup $SetupChecksum --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title "iCem Data Monitor Rust $env:RELEASE_VERSION (Windows x64)" --notes $Notes
           if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed; no mutation retry or overwrite.' }
+
+  # SWARM-008: consent covers only this public external beta from the reviewed base.
+  # All other versions, repository forks and manual runs keep draft-only behavior.
+  publish-approved-beta:
+    needs: [windows-x64, draft-release]
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'boogy777-lgtm/iCemDataMonitor' &&
+      github.event.before == 'b5860519788aebc114185c551a864f2b572535cc' &&
+      needs.windows-x64.outputs.version == '0.2.0-beta.2' &&
+      needs.windows-x64.outputs.package == 'external'
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    permissions:
+      contents: write
+      actions: read
+      pull-requests: read
+    steps:
+      - name: Require both main workflows for the exact release commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for workflow in ci.yml legacy-ci.yml; do
+            endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs?event=push&branch=main&head_sha=$GITHUB_SHA"
+            while true; do
+              result=$(gh api "$endpoint" | jq -er --arg sha "$GITHUB_SHA" '
+                .workflow_runs[0] | select(.head_sha == $sha and .event == "push" and .head_branch == "main")
+                | .conclusion // .status')
+              echo "$workflow $GITHUB_SHA $result"
+              case "$result" in
+                success) break ;;
+                queued|in_progress|pending|waiting|requested) sleep 45 ;;
+                *) exit 1 ;;
+              esac
+            done
+          done
+      - name: Verify the two uploaded assets and publish this draft as a prerelease
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SETUP_SHA256: ${{ needs.windows-x64.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          tag=rust-v0.2.0-beta.2
+          exe=iCemDataMonitor-rust-0.2.0-beta.2-windows-x64-external-Setup.exe
+          [[ "$SETUP_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          checksum=$(printf '%s  %s\n' "$SETUP_SHA256" "$exe" | sha256sum | cut -d' ' -f1)
+          [[ "$(gh api "$repo/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
+          [[ "$(gh api "$repo/git/matching-refs/tags/$tag" --jq 'length')" == 0 ]]
+          id=$(gh api "$repo/releases" | jq -er --arg tag "$tag" --arg sha "$GITHUB_SHA" \
+            --arg exe "$exe" --arg digest "sha256:$SETUP_SHA256" --arg sum "sha256:$checksum" '
+            map(select(.tag_name == $tag and .draft and .prerelease and .target_commitish == $sha
+              and (.assets | length) == 2 and all(.assets[]; .state == "uploaded")
+              and any(.assets[]; .name == $exe and .digest == $digest)
+              and any(.assets[]; .name == ($exe + ".sha256") and .digest == $sum)))
+            | if length == 1 then .[0].id else error("Expected one verified external beta draft") end')
+          gh api --method PATCH "$repo/releases/$id" -F draft=false -F prerelease=true -f make_latest=false \
+            | jq -er 'select(.draft == false and .prerelease == true) | .html_url'
+          [[ "$(gh api "$repo/git/ref/tags/$tag" --jq .object.sha)" == "$GITHUB_SHA" ]]
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Retire only the reviewed PR branches already included in this release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for pr in 45 48 49 50 51 52 53 54; do
+            info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr")
+            branch=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
+              select(.state == "closed" and .head.repo.full_name == $repo) | .head.ref' <<< "$info")
+            sha=$(jq -er '.head.sha' <<< "$info")
+            [[ "$branch" != main && "$sha" =~ ^[a-f0-9]{40}$ ]]
+            git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
+            if [[ "$(git rev-parse --verify -q "refs/remotes/origin/$branch")" == "$sha" ]]; then
+              git push --force-with-lease="refs/heads/$branch:$sha" origin ":refs/heads/$branch"
+            fi
+          done
