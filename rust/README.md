@@ -1,9 +1,13 @@
 # iCem Data Monitor — Rust workspace
 
-**[Установка бета-версии на Windows x64](../docs/install.md)**. Для `*-external-Setup.exe`
+**[Установка 0.2.0-beta.3 на Windows x64](docs/BETA_STATION.ru.md)**. Для `*-external-Setup.exe`
 положите в папку `addin` рядом с EXE исходные DLL и манифест из комплекта
 `turnkey-sdk-addin-7d7c840`. [Единый EXE](../docs/release.md) можно собрать
 на машине с iCem SDK без повторной компиляции Rust.
+
+**Переход с C# MSI, замена незарегистрированного AddIn и полное удаление
+стирают данные Data Monitor без резервного копирования.** При ремонте
+зарегистрированной версии Rust Inno Setup рабочие настройки сохраняются.
 
 [Профили станции, сертификаты, автозапуск и восстановление после сбоя](docs/STATION_RECOVERY.ru.md)
 

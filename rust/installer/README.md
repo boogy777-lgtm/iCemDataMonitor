@@ -1,6 +1,6 @@
 # Windows x64 installer for Rust
 
-The [Windows beta](../../docs/install.md) ships as an Inno Setup executable
+The [Windows beta](../docs/BETA_STATION.ru.md) ships as an Inno Setup executable
 and its SHA-256 file. The external installer includes Host, Shell, the
 independent emulator, the OPC DA sidecar, catalogs and launchers. It requires
 the original .NET Framework 4.8 AddIn at installation and repair time.
@@ -34,23 +34,50 @@ for different packages of the same version. Existing files are never replaced.
 For the external beta, put `Burservis.iCem.DataMonitor.dll` and
 `addin-manifest.json` from `turnkey-sdk-addin-7d7c840` in an `addin` folder next
 to Setup. Both files must match the [approved hashes](external-addin.json).
-Keep the original pair for repairs. Run Setup as administrator and select the
-iCem installation root containing nonempty `Bin\iCem.exe` and
-`Bin\Halliburton.iCem.dll` files. For an unattended installation of the
-external beta, see the [PowerShell example](../../docs/install.md#установка-без-мастера).
+Keep the original pair for repairs. For the published **0.2.0-beta.2** follow
+[its original instructions](../../docs/install.md). The following procedure
+applies to **0.2.0-beta.3**.
 
-Setup blocks either registered Data Monitor MSI family and any existing
-unowned AddIn. A legacy MSI may be hidden in Installed apps. Back up the
-station, close iCem and the monitor, and copy the `msiexec.exe /x {ProductCode}`
-commands shown by Setup. Exit Setup, run each command in an elevated
-`cmd.exe` and wait for removal to complete before restarting Setup.
-Setup never runs these commands automatically. Earlier MSI installers cannot
-detect the Inno installation. Do not install them over it.
+### Installation over existing files and clean removal
+
+Class — a registered Rust installation is repaired in place. A C# MSI or
+an unregistered AddIn is replaced with a clean installation.
+Invariant — validate the incoming bundle, paths and file access first.
+After removal no Data Monitor station files remain. The vendor program and
+unrelated modules survive. Test-WindowsInno.ps1 uses isolated test paths.
+N+1 — Build-WindowsInno.ps1 generates Inventory.iss from the package manifest.
+Keep new application data in the station directory or extend StationData
+and its lifecycle test.
+
+1. Close iCem, Host, Shell and the independent emulator (Exit in the tray).
+   Run Setup as administrator from outside the DataMonitoring directory.
+   Choose the iCem root or pass <code>/ICEMDIR="C:\Program Files\Halliburton\iCem"</code>.
+   Setup creates missing directories including Bin\Modules. The AddIn can be
+   installed before iCem. Its operation requires the actual vendor software.
+2. Setup overwrites matching program files. When a C# MSI is registered,
+   Setup removes each detected product of that family through Windows Installer,
+   including hidden packages. The separate historical Rust MSI must still be
+   uninstalled first. The shared OPC Runtime is outside this installation.
+3. **Replacing C# or an unregistered AddIn permanently deletes Data Monitor
+   data.** Setup creates an empty station directory. A normal repair or upgrade
+   of a registered Rust installation keeps active settings in place.
+4. Uninstallation removes the installed AddIn, its manifest and the complete
+   DataMonitoring directory including settings, Data.dat, captures and logs.
+   It also clears the dashboard selection and legacy emulator settings for
+   the account running Setup. There is no data recovery step. Neither operation
+   archives previous files. The original source bundle remains outside the
+   installation. Custom profiles outside the product directories are untouched.
+5. On a file lock close the owning application and retry. A reboot requested by
+   Windows Installer must complete before retrying. C# removal and Rust
+   installation are separate operations. Exit code 10 means installed file
+   verification failed. Check the source files and rerun the same installer.
+6. Verify AddIn loading in iCem, operator autostart, protocol settings and a
+   changing test signal.
 
 | Resource | Location and ownership |
 |---|---|
 | Applications | `%ProgramFiles%\Burservis\iCem Data Monitor` by default, configurable via `/DIR` |
-| Station | `%ProgramData%\Halliburton\iCem\DataMonitoring` retains config.ini, Data.dat and logs. Setup creates the directory and leaves the data in place on uninstall. |
+| Station | `%ProgramData%\Halliburton\iCem\DataMonitoring` is created by Setup and deleted in full on uninstall. |
 | Module | `<ICEMDIR>\Bin\Modules\Burservis.iCem.DataMonitor.dll`. Provenance stays in `addin` beside Host. |
 | Optional tasks | Desktop shortcut opens Shell. The installing user's Run entry starts Host with `--autostart`. Both default off. The emulator always starts separately. |
 
