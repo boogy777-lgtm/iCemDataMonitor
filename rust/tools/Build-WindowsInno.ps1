@@ -64,12 +64,34 @@ try {
         $Destination = if ($Relative -ceq $Dll) { '{code:GetIcemDir}\Bin\Modules' }
             elseif ($Relative.Contains('/')) { '{app}\' + [IO.Path]::GetDirectoryName($Relative).Replace('/', '\') }
             else { '{app}' }
-        'Source: "payload\{0}"; DestDir: "{1}"; Flags: ignoreversion' -f $Source, $Destination
+        'Source: "payload\{0}"; DestDir: "{1}"; Flags: ignoreversion overwritereadonly uninsremovereadonly' -f $Source, $Destination
     }
     $Utf8Bom = [Text.UTF8Encoding]::new($true)
     [IO.File]::WriteAllLines((Join-Path $Work 'Payload.iss'), [string[]]$Lines, $Utf8Bom)
+
+    # Inventory uses installed paths. Only the DLL leaves the application directory.
+    $Entries = @($Manifest.files) + [pscustomobject]@{
+        path = 'release-manifest.json'
+        sha256 = (Get-FileHash -LiteralPath (Join-Path $Payload 'release-manifest.json') -Algorithm SHA256).Hash
+    }
+    if ($ExternalAddin) {
+        $Entries += [pscustomobject]@{ path = $Dll; sha256 = $Pin.dll_sha256 }
+        $Entries += [pscustomobject]@{ path = 'addin/addin-manifest.json'; sha256 = $Pin.manifest_sha256 }
+    }
+    $Inventory = foreach ($Entry in $Entries) {
+        $Digest = $Entry.sha256.ToLowerInvariant()
+        if ($Digest -cnotmatch '\A[0-9a-f]{64}\z') { throw "Invalid Inno file hash: $($Entry.path)" }
+        if ($Entry.path -ceq $Dll) {
+            "  CheckItem(Modules, '$([IO.Path]::GetFileName($Dll))', '$Digest', Verify);"
+        } else {
+            "  CheckItem(Dir, '$($Entry.path.Replace('/', '\'))', '$Digest', Verify);"
+        }
+    }
+    [IO.File]::WriteAllLines((Join-Path $Work 'Inventory.iss'), [string[]]$Inventory, $Utf8Bom)
+    foreach ($Name in 'Setup.iss', 'LegacyMigration.iss') {
+        [IO.File]::WriteAllText((Join-Path $Work $Name), [IO.File]::ReadAllText((Join-Path $Root "installer/$Name")), $Utf8Bom)
+    }
     $Script = Join-Path $Work 'Setup.iss'
-    [IO.File]::WriteAllText($Script, [IO.File]::ReadAllText((Join-Path $Root 'installer/Setup.iss')), $Utf8Bom)
     $Iscc = & (Join-Path $PSScriptRoot 'Resolve-InnoCompiler.ps1') -CompilerPath $CompilerPath
     $Options = @('/Qp', "/DProductVersion=$Version", "/F$Stem", "/O$Work")
     if ($ExternalAddin) {

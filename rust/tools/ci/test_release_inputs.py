@@ -46,16 +46,19 @@ class ReleaseInputsTests(unittest.TestCase):
         guard, steps = promotion.split('    steps:\n', 1)
         for condition in ("needs: [windows-x64, draft-release]", "github.event_name == 'push'",
                           "github.ref == 'refs/heads/main'", "github.repository == 'boogy777-lgtm/iCemDataMonitor'",
-                          "github.event.before == 'b5860519788aebc114185c551a864f2b572535cc'",
-                          "needs.windows-x64.outputs.version == '0.2.0-beta.2'",
+                          "github.event.before == 'f43d535dd45bd546f6768ffb5d4f2669cb1d39c9'",
+                          "needs.windows-x64.outputs.version == '0.2.0-beta.3'",
                           "needs.windows-x64.outputs.package == 'external'"):
             self.assertIn(condition, guard)
         checks, result = steps.split('gh api --method PATCH')
         for assertion in ('ci.yml legacy-ci.yml', '.head_sha == $sha', 'success) break',
-                          'tag=rust-v0.2.0-beta.2', '.target_commitish == $sha',
+                          'tag=rust-v0.2.0-beta.3', '.target_commitish == $sha',
                           '(.assets | length) == 2', '.digest == $digest', '.digest == $sum',
                           '.draft and .prerelease', 'matching-refs/tags/'):
             self.assertIn(assertion, checks)
         self.assertIn('-F draft=false -F prerelease=true -f make_latest=false', result)
-        self.assertIn('git merge-base --is-ancestor "$sha" "$GITHUB_SHA"', result)
-        self.assertIn('git push --force-with-lease="refs/heads/$branch:$sha"', result)
+        self.assertIn('git/ref/tags/$tag', result)
+        self.assertNotIn('git push', promotion)
+        self.assertIn('Удаление данных необратимо', draft)
+        self.assertIn('Резервные копии не создаются', draft)
+        self.assertNotIn('Автоматического удаления нет', draft)

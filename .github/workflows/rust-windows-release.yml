@@ -236,7 +236,7 @@ jobs:
           if ([IO.File]::ReadAllText($SetupChecksum).TrimEnd() -cne "$Hash  $Name") { throw 'Downloaded Inno Setup checksum mismatch' }
           if ($Hash -cne $env:SETUP_SHA256) { throw 'Downloaded Setup differs from build job' }
           $Bundle = if ($env:PACKAGE -eq 'external') {
-            'Рядом с EXE нужна папка `addin` с файлами `Burservis.iCem.DataMonitor.dll` и `addin-manifest.json` из комплекта `turnkey-sdk-addin-7d7c840`. Сохраните оба файла для восстановления. Установщик сверяет обе контрольные суммы. DLL и SDK в EXE не входят.'
+            'Рядом с EXE нужна папка `addin` с файлами `Burservis.iCem.DataMonitor.dll` и `addin-manifest.json` из комплекта `turnkey-sdk-addin-7d7c840`. Оба файла нужны при установке и ремонте. Установщик сверяет обе контрольные суммы. DLL и SDK в EXE не входят.'
           } else {
             'Включён проверенный AddIn .NET Framework 4.8. Библиотеки SDK не распространяются.'
           }
@@ -245,34 +245,38 @@ jobs:
 
           $Bundle
 
-          Сохраните данные станции и закройте iCem. При обнаружении прежнего MSI установщик покажет команду удаления для каждого продукта, включая скрытые пакеты. Автоматического удаления нет. Выберите папку iCem, в которой есть Bin\iCem.exe и Bin\Halliburton.iCem.dll.
+          **Удаление данных необратимо.** При переходе с C# MSI, замене AddIn без регистрации Inno Setup и полном удалении стираются весь каталог %ProgramData%\Halliburton\iCem\DataMonitoring (включая INI, Data.dat, журналы и записи захвата), настройки панели и прежнего эмулятора текущего пользователя. Резервные копии не создаются.
+
+          Закройте iCem, Host, Shell и эмулятор через «Выход» в трее. Запустите EXE от имени администратора и укажите корень iCem. Установщик проверит комплект, автоматически удалит прежние C# MSI, включая скрытые, создаст недостающие папки Bin\Modules и заменит файлы. Старый Rust MSI при его наличии удалите отдельно.
+
+          Повторная установка поверх зарегистрированной версии Rust Inno Setup сохраняет рабочие настройки. Если Windows Installer запросит перезагрузку, перезагрузите компьютер и повторите установку.
 
           На новой станции включён только OPC UA, порт 4840, Anonymous/None. В доступной сети клиенты могут читать и временно менять значения. Применяйте в изолированной сети стенда. Общий OPC Runtime MSI не устанавливается.
 
           Приёмка с реальным iCem, вторым ПК и оператором остаётся открытой.
-          [Проверка на двух ПК](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/rust/docs/BETA_STATION.ru.md) · [Инструкция](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/install.md)
-          [Состав поставки](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/docs/release.md) · [Сборка](https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID)
+          [Проверка на двух ПК](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/rust/docs/BETA_STATION.ru.md) · [Инструкция](https://github.com/$env:GITHUB_REPOSITORY/blob/$env:GITHUB_SHA/rust/installer/README.md)
+          [Сборка](https://github.com/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID)
+
           SHA-256 $Hash
           "@
           & gh release create "rust-v$env:RELEASE_VERSION" $Setup $SetupChecksum --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --draft --prerelease --title "iCem Data Monitor Rust $env:RELEASE_VERSION (Windows x64)" --notes $Notes
           if ($LASTEXITCODE -ne 0) { throw 'Draft release creation failed; no mutation retry or overwrite.' }
 
-  # SWARM-008: consent covers only this public external beta from the reviewed base.
+  # The approved installer update is limited to this external beta and base commit.
   # All other versions, repository forks and manual runs keep draft-only behavior.
   publish-approved-beta:
     needs: [windows-x64, draft-release]
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'boogy777-lgtm/iCemDataMonitor' &&
-      github.event.before == 'b5860519788aebc114185c551a864f2b572535cc' &&
-      needs.windows-x64.outputs.version == '0.2.0-beta.2' &&
+      github.event.before == 'f43d535dd45bd546f6768ffb5d4f2669cb1d39c9' &&
+      needs.windows-x64.outputs.version == '0.2.0-beta.3' &&
       needs.windows-x64.outputs.package == 'external'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     permissions:
       contents: write
       actions: read
-      pull-requests: read
     steps:
       - name: Require both main workflows for the exact release commit
         shell: bash
@@ -302,8 +306,8 @@ jobs:
         run: |
           set -euo pipefail
           repo="repos/$GITHUB_REPOSITORY"
-          tag=rust-v0.2.0-beta.2
-          exe=iCemDataMonitor-rust-0.2.0-beta.2-windows-x64-external-Setup.exe
+          tag=rust-v0.2.0-beta.3
+          exe=iCemDataMonitor-rust-0.2.0-beta.3-windows-x64-external-Setup.exe
           [[ "$SETUP_SHA256" =~ ^[a-f0-9]{64}$ ]]
           checksum=$(printf '%s  %s\n' "$SETUP_SHA256" "$exe" | sha256sum | cut -d' ' -f1)
           [[ "$(gh api "$repo/branches/main" --jq .commit.sha)" == "$GITHUB_SHA" ]]
@@ -318,23 +322,3 @@ jobs:
           gh api --method PATCH "$repo/releases/$id" -F draft=false -F prerelease=true -f make_latest=false \
             | jq -er 'select(.draft == false and .prerelease == true) | .html_url'
           [[ "$(gh api "$repo/git/ref/tags/$tag" --jq .object.sha)" == "$GITHUB_SHA" ]]
-      - uses: actions/checkout@v5
-        with:
-          fetch-depth: 0
-      - name: Retire only the reviewed PR branches already included in this release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          for pr in 45 48 49 50 51 52 53 54; do
-            info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr")
-            branch=$(jq -er --arg repo "$GITHUB_REPOSITORY" '
-              select(.state == "closed" and .head.repo.full_name == $repo) | .head.ref' <<< "$info")
-            sha=$(jq -er '.head.sha' <<< "$info")
-            [[ "$branch" != main && "$sha" =~ ^[a-f0-9]{40}$ ]]
-            git merge-base --is-ancestor "$sha" "$GITHUB_SHA"
-            if [[ "$(git rev-parse --verify -q "refs/remotes/origin/$branch")" == "$sha" ]]; then
-              git push --force-with-lease="refs/heads/$branch:$sha" origin ":refs/heads/$branch"
-            fi
-          done

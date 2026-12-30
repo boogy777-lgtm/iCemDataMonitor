@@ -8,15 +8,26 @@ This is a test build. Keep the installed EXEs/assets/templates together.
 Applications: %ProgramFiles%\Burservis\iCem Data Monitor
 Station data: %ProgramData%\Halliburton\iCem\DataMonitoring
 AddIn: selected iCem folder\Bin\Modules\Burservis.iCem.DataMonitor.dll
-Remove any previous Data Monitor MSI before installing this version.
+
+Close iCem, Host, Shell and the emulator before maintenance. Run Setup as
+administrator. Setup creates missing folders and replaces existing program
+files. It removes C# Data Monitor MSI packages automatically, including
+hidden packages. Remove a historical Rust MSI separately if present.
+
+DATA DELETION IS PERMANENT. Migration from C# MSI, replacement of an AddIn
+without Inno registration and full removal through Installed apps delete the
+entire station data directory, including configuration, Data.dat, captures
+and logs. They also clear the current user's dashboard selection and old
+emulator settings. No backups are made. Uninstall removes the installed
+AddIn and manifest without requiring the original distribution.
 
 On a new station only OPC UA starts. Use opc.tcp://HOSTNAME:4840/ with
 Anonymous and None. Any reachable client can read, subscribe and temporarily
 write typed values under Objects / Bus / varN without authentication or encryption.
 New successful MMF captures restore values. The station does not write to MMF.
 Enable other protocols in Shell. When saving is enabled, Host keeps UA, DA and
-MQTT choices in config.protocols.json beside config.ini. Existing INI files are
-preserved on install. MQTT publishes to a local broker on 1883, topic icem/state.
+MQTT choices in config.protocols.json beside config.ini.
+MQTT publishes to a local broker on 1883, topic icem/state.
 Web changes take effect after Host restart. No client IP list is required.
 
 When modbus_on=1, Host listens on all station IPv4 interfaces using
@@ -42,9 +53,9 @@ No live config, Data.dat or proprietary SDK DLL is shipped.
 
 The optional desktop shortcut targets Shell. The optional autostart entry targets
 Host --autostart, never the emulator. Host creates missing config after acquiring its existing singleton.
-Close iCem and the monitor before maintenance. Rerun Setup to repair
-program files. Saved paths and options are reused on upgrade. Earlier versions
-are blocked. Removal via Installed apps keeps station configuration, data and logs.
+Use the same paths when repairing a registered Rust Inno installation.
+Numeric version downgrades are blocked. Beta revisions share the same numeric
+version, so use the latest beta for repairs. Removal via Installed apps keeps station configuration, data and logs.
 
 Rust/.NET SDK is not needed to run Rust EXEs. The AddIn uses the .NET Framework
 runtime of the original iCem application. Npcap/COM drivers remain external.
