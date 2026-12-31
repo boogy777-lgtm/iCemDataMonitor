@@ -91,12 +91,34 @@ function Test-WindowsPayload([string] $Directory, [switch] $ExternalAddin, [stri
     }
     return $Manifest
 }
+# SDK/local builds retain the original source inventory check. For an independent
+# release, the trusted lock pins the exact manifest including all producer inputs.
+function Assert-WindowsAddin([string] $Directory, [string] $RepositoryRoot, $ReleasePin) {
+    if ($null -eq $ReleasePin) {
+        $null = Test-LegacyAddinBundle $Directory $RepositoryRoot
+        return
+    }
+    $Json = Join-Path $Directory 'addin-manifest.json'
+    if ((Get-FileHash -LiteralPath $Json).Hash -ine $ReleasePin.manifest_sha256) {
+        throw 'AddIn manifest differs from the release lock'
+    }
+    $Bundle = Test-LegacyAddinBundle $Directory
+    if ($ReleasePin.mmf_layout -ne 5 -or $Bundle.source_commit -cne $ReleasePin.source_commit -or
+        $Bundle.sha256 -cne $ReleasePin.dll_sha256 -or $Bundle.bytes -ne $ReleasePin.dll_bytes) {
+        throw 'AddIn provenance differs from the release lock'
+    }
+    $Sdk = @(Get-LegacyAddinSdkReferences $RepositoryRoot)
+    if (!$Sdk.Count -or (Compare-Object @($Sdk.name) @($Bundle.sdk_references.name) -CaseSensitive)) {
+        throw 'Unexpected AddIn SDK inventory'
+    }
+}
 function New-WindowsArchive {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [string] $RepositoryRoot,
         [Parameter(Mandatory)] [string] $BinaryDirectory,
         [Parameter(Mandatory, ParameterSetName = 'Embedded')] [string] $AddinDirectory,
+        [Parameter(ParameterSetName = 'Embedded')] $ReleasePin,
         [Parameter(Mandatory, ParameterSetName = 'External')] [switch] $ExternalAddin,
         [Parameter(Mandatory)] [string] $OutputDirectory,
         [Parameter(Mandatory)] [ValidatePattern('^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?$')] [string] $Version,
@@ -109,7 +131,7 @@ function New-WindowsArchive {
     if ($ExternalAddin) {
         $Pin = Get-ExternalAddinPin $RepositoryRoot
     } else {
-        $null = Test-LegacyAddinBundle $AddinDirectory $RepositoryRoot
+        Assert-WindowsAddin $AddinDirectory $RepositoryRoot $ReleasePin
     }
     $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory, $RepositoryRoot)
     [IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
@@ -178,4 +200,4 @@ function New-WindowsArchive {
         [pscustomobject]@{ archive = $Archive; checksum = $Checksum; sha256 = $Hash; bytes = (Get-Item -LiteralPath $Archive).Length }
     } finally { if (Test-Path -LiteralPath $Work) { Remove-Item -LiteralPath $Work -Recurse -Force } }
 }
-Export-ModuleMember -Function Read-WindowsPayloadPlan, New-WindowsArchive, Test-WindowsPayload
+Export-ModuleMember -Function Assert-WindowsAddin, Read-WindowsPayloadPlan, New-WindowsArchive, Test-WindowsPayload

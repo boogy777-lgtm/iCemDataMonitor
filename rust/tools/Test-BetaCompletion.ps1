@@ -41,6 +41,67 @@ try {
     if ($Result.source_commit -cne $Revision -or (Test-Path -LiteralPath $Options.OutputDirectory)) {
         throw 'Unexpected verify-only output or side effect'
     }
+    # A separate producer revision with independent inputs. This is a test-only DLL.
+    Import-Module (Join-Path $Repo 'shared/icem-addin/tools/LegacyAddin.psm1') -Force
+    $Producer = 'b' * 40
+    $Release = Join-Path $Temp 'release'
+    $null = New-Item -ItemType Directory -Path $Release
+    $ManifestPath = Join-Path $Fixture.addin 'addin-manifest.json'
+    $Bundle = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json
+    $Bundle.source_commit = $Producer
+    $Bundle.sdk_references = @(Get-LegacyAddinSdkReferences $Repo | ForEach-Object {
+        [pscustomobject]@{ name = $_.name; sha256 = '0' * 64 }
+    })
+    [IO.File]::WriteAllText($ManifestPath, ($Bundle | ConvertTo-Json -Depth 8))
+    $Component = Join-Path $Release 'AddIn-win-x64.zip'
+    [IO.Compression.ZipFile]::CreateFromDirectory($Fixture.addin, $Component)
+    $Pin = [ordered]@{
+        schema_version = 1; repository = 'boogy777-lgtm/iCemDataMonitor-AddIn'
+        asset = 'AddIn-win-x64.zip'; tag = 'addin-v1.0.0'; mmf_layout = 5
+        sha256 = (Get-FileHash $Component).Hash.ToLowerInvariant()
+        source_commit = $Producer; dll_bytes = $Bundle.bytes; dll_sha256 = $Bundle.sha256
+        manifest_sha256 = (Get-FileHash $ManifestPath).Hash.ToLowerInvariant()
+    }
+    function Write-TestPin {
+        $Lock = Join-Path $Release 'addin.lock.json'
+        [IO.File]::WriteAllText($Lock, ($Pin | ConvertTo-Json))
+        $Options.AddinLockSha256 = (Get-FileHash $Lock).Hash.ToLowerInvariant()
+    }
+    $Options.AddinReleaseDirectory = $Release
+    $Options.AddinTag = $Pin.tag
+    Write-TestPin
+    $null = & $Complete @Options -VerifyOnly
+    $Verified = Join-Path $Temp 'verified'
+    $VerifiedPin = & (Join-Path $PSScriptRoot 'Expand-AddinRelease.ps1') -Directory $Release `
+        -Tag $Pin.tag -LockSha256 $Options.AddinLockSha256 -Destination $Verified
+    $Integrated = New-WindowsArchive -RepositoryRoot $Repo -BinaryDirectory $Fixture.bins -AddinDirectory $Verified `
+        -OutputDirectory (Join-Path $Temp 'integrated') -Version 0.2.0 -Commit $Revision -Compiler 'fixture' `
+        -OrdinalProvider icu-26100 -ReleasePin $VerifiedPin
+    if (!(Test-Path -LiteralPath $Integrated.archive)) { throw 'Verified package missing' }
+    $Options.AddinLockSha256 = '0' * 64
+    Assert-Rejection 'lock SHA256'
+    foreach ($Case in @(
+        @('repository', 'other/repository', 'release contract'),
+        @('tag', 'addin-v2.0.0', 'release contract'),
+        @('mmf_layout', 6, 'release contract'),
+        @('sha256', ('0' * 64), 'ZIP SHA256'),
+        @('source_commit', $Revision, 'provenance differs'),
+        @('manifest_sha256', ('0' * 64), 'manifest differs'),
+        @('dll_sha256', ('0' * 64), 'provenance differs')
+    )) {
+        $Key = $Case[0]
+        $Saved = $Pin[$Key]
+        $Pin[$Key] = $Case[1]
+        Write-TestPin
+        Assert-Rejection $Case[2]
+        $Pin[$Key] = $Saved
+    }
+    $Extra = [IO.Compression.ZipFile]::Open($Component, [IO.Compression.ZipArchiveMode]::Update)
+    try { $null = $Extra.CreateEntry('vendor-sdk.dll') } finally { $Extra.Dispose() }
+    $Pin.sha256 = (Get-FileHash $Component).Hash.ToLowerInvariant()
+    Write-TestPin
+    Assert-Rejection 'ZIP inventory'
+    Write-Host 'PASS independent producer, release pin, MMF and ZIP contract'
     [IO.File]::WriteAllText($Options.OutputDirectory, 'preserve')
     Assert-Rejection 'Output already exists'
     if ([IO.File]::ReadAllText($Options.OutputDirectory) -cne 'preserve') { throw 'Output was overwritten' }
